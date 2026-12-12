@@ -43,7 +43,7 @@ jobs:
         run: dotnet build -c Release --no-restore
 
       - name: Test
-        run: dotnet test -c Release --no-build --hangdump --hangdump-timeout 5m
+        run: dotnet test -c Release --no-build --max-parallel-test-modules 1 --hangdump --hangdump-timeout 5m
 
   test-container:
     name: Test in container without fonts

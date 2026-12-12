@@ -7,6 +7,7 @@ namespace Papira.Tests;
 /// Layouts that used to take exponential time, write a broken file or fail the whole document, and the
 /// values the public API now refuses instead of laying out nonsense.
 /// </summary>
+[Collection(HardeningTestGroup.Name)]
 public class LayoutHardeningTests
 {
     private static readonly TimeSpan Quickly = TimeSpan.FromSeconds(10);

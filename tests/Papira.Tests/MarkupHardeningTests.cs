@@ -12,6 +12,7 @@ namespace Papira.Tests;
 /// Each of these used to take seconds to minutes, run out of memory, or overflow the stack, which no
 /// handler can catch; they must now finish quickly and draw what an honest document would.
 /// </summary>
+[Collection(HardeningTestGroup.Name)]
 public class MarkupHardeningTests
 {
     /// <summary>

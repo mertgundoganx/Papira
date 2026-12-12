@@ -12,6 +12,7 @@ namespace Papira.Tests;
 /// <see cref="InvalidDataException"/>, quickly and without asking for memory out of all proportion to
 /// its size, rather than with an index out of range or a gigabyte allocated on the word of a header.
 /// </summary>
+[Collection(HardeningTestGroup.Name)]
 public class ImageHardeningTests
 {
     /// <summary>More than any of these pictures needs, and far less than the decoders were tricked into.</summary>
