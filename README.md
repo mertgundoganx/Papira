@@ -47,7 +47,7 @@ of [the samples in this repository](#-samples).*
 | 📐 **The same everywhere** | The bundled font is the default, and identical input gives byte-identical output |
 | 🆓 **Free for any use** | MIT, commercial use included |
 
-Runs on **.NET 8** and **.NET 10**. Trimming and Native AOT compatible — and checked on every build.
+Runs on **.NET 8**, **.NET 10** and **.NET 11**. Trimming and Native AOT compatible — and checked on every build.
 
 ## 📊 Numbers
 
@@ -66,7 +66,7 @@ And how far the output has been checked against something else:
 
 | | |
 | --- | --- |
-| ✅ Tests | **532**, run on Linux, macOS and Windows, and in a container with no fonts at all |
+| ✅ Tests | **651**, run on .NET 8, 10 and 11, on Linux, macOS and Windows, and in a container with no fonts at all |
 | 🌐 Against Chrome | **20 pages** of real markup, word by word: lines exactly as tall, text a tenth of a point apart |
 | 🔠 Against HarfBuzz | Tens of thousands of lines of Arabic, Hebrew and Indic text, glyph by glyph |
 | 📜 Against veraPDF | PDF/A-2b, PDF/A-3b and PDF/UA-1, on every build |
@@ -286,7 +286,7 @@ container.HtmlFile("templates/invoice.html");           // a file, with its fold
 container.Html(html, options => options
     .StyleSheet(File.ReadAllText("invoice.css"))        // a style sheet beside the markup
     .Resource("logo", companyLogo)                      // <img src="logo"> draws this image
-    .BaseDirectory("templates")                         // where <img src="..."> is looked for
+    .BaseDirectory("templates")                         // the one folder files are read from
     .AllowRemoteImages(TimeSpan.FromSeconds(10))        // and pictures from http(s), see below
     .AllowRemoteStyleSheets()                           // <link rel="stylesheet" href="https://…">
     .Zoom(1.7f));                                       // everything 1.7 times the size
@@ -337,7 +337,12 @@ fetched over http and https. They are all fetched
 at once, before the document is laid out, so a page of pictures costs one round of waiting; a picture
 that does not arrive is left out and the document is still written. Addresses on the machine itself and
 on its own network are refused unless `allowPrivateNetworks` says otherwise, so that markup from
-elsewhere cannot read what only the machine can reach. Turn it on for markup you trust.
+elsewhere cannot read what only the machine can reach: every redirection is checked like the address it
+came from, and the address is checked again as the connection is made. Turn it on for markup you trust.
+
+Files are read the same way: only from inside `BaseDirectory`, by a path relative to it. An absolute path,
+a `file:` address or a path that climbs out of the folder names nothing, and without a folder no file is
+read at all — the markup is often a template filled with data, and the data may come from anyone.
 
 ### 🔬 How close it is to a browser
 
@@ -386,7 +391,7 @@ Document.Create(Compose)
     Encryption = new PdfEncryptionSettings
     {
         UserPassword = "secret",          // leave empty to let anyone open the file
-        OwnerPassword = "owner",          // lifts all restrictions
+        OwnerPassword = "owner",          // lifts all restrictions; left empty, nobody can
         Permissions = PdfPermissions.Print | PdfPermissions.PrintHighResolution,
     },
 })
@@ -653,12 +658,14 @@ are size-limited, bounded while they are decompressed, and validated before any 
 followed. Markup is capped in length, in element count and in nesting depth, style sheets in the number
 of rules, and a runaway layout stops at `DocumentSettings.MaxPages`. Nothing is fetched over the network
 unless `HtmlOptions.AllowRemoteImages` or `AllowRemoteStyleSheets` says it may be, and even then
-addresses on the machine's own network are refused unless you allow them.
+addresses on the machine's own network are refused unless you allow them, redirections included. Files
+are read only from inside `HtmlOptions.BaseDirectory`.
 
 **Failures.** A document that cannot be built throws `DocumentComposeException`, and one that cannot be
 laid out throws `DocumentLayoutException`. Content that merely does not fit does not throw: a box too
-wide hangs over the edge and one too tall carries on over the page, as a browser lets them, and a picture
-that cannot be read is left out rather than taking the document with it.
+wide hangs over the edge and one too tall carries on over the page, as a browser lets them; what does not
+fit in a box told how tall it is is cut off at its bottom; and a picture that cannot be read is left out
+rather than taking the document with it.
 
 **The same file twice.** With a fixed `CreationDate` the same input gives byte-identical output, so a
 document can be cached, compared or checksummed.

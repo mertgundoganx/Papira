@@ -273,6 +273,9 @@ internal static class WebpLossless
     /// <summary>The nearest distances mean a pixel near the current one rather than a count backwards.</summary>
     private static int MapDistance(int distance, int width)
     {
+        if (distance < 1)
+            throw new InvalidDataException("The lossless image copies from a distance of less than one pixel.");
+
         if (distance > DistanceMap.Length)
             return distance - DistanceMap.Length;
 
@@ -495,10 +498,14 @@ internal static class WebpLossless
         {
             var count = (int)reader.Read(1) + 1;
             var first = reader.Read(1) != 0 ? (int)reader.Read(8) : (int)reader.Read(1);
-            if (count == 1)
-                return HuffmanTree.Single(first);
+            var second = count == 2 ? (int)reader.Read(8) : 0;
 
-            return HuffmanTree.Pair(first, (int)reader.Read(8));
+            // Eight bits can name a symbol the alphabet does not have, such as a distance code past the
+            // forty there are, whose extra bits would then overflow into a negative distance.
+            if (first >= symbols || second >= symbols)
+                throw new InvalidDataException("The image has a Huffman code for a symbol its alphabet does not have.");
+
+            return count == 1 ? HuffmanTree.Single(first) : HuffmanTree.Pair(first, second);
         }
 
         var lengths = new byte[symbols];

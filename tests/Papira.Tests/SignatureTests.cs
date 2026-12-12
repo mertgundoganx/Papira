@@ -131,6 +131,22 @@ public class SignatureTests : IDisposable
     }
 
     [Fact]
+    public void A_signing_time_from_2050_on_is_written_with_four_digits_of_year()
+    {
+        // UTCTime keeps two digits and stands for 1950–2049; a later time has to be a GeneralizedTime.
+        var pdf = Signed(signature: new PdfSignatureSettings
+        {
+            Certificate = _certificate,
+            Date = new DateTimeOffset(2051, 3, 4, 5, 6, 7, TimeSpan.Zero),
+        });
+        var (first, second, _) = Ranges(pdf);
+        var cms = Signature(pdf, first, second);
+
+        Assert.True(cms.AsSpan().IndexOf([(byte)0x18, (byte)0x0F, .. "20510304050607Z"u8]) >= 0);
+        Assert.True(cms.AsSpan().IndexOf([(byte)0x17, (byte)0x0D, .. "510304050607Z"u8]) < 0);
+    }
+
+    [Fact]
     public void A_document_with_no_place_for_a_signature_is_still_signed()
     {
         // Nothing is drawn for it, but the field and the signature are there.

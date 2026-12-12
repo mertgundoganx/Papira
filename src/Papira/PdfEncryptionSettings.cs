@@ -40,8 +40,14 @@ public enum PdfPermissions
 /// </summary>
 public sealed record PdfEncryptionSettings
 {
+    /// <summary>The password that opens the file, with the <see cref="Permissions"/> granted. Empty opens it for everyone.</summary>
     public string UserPassword { get; init; } = "";
 
+    /// <summary>
+    /// The password that opens the file with every permission. Left empty, the file is given a random one
+    /// nobody knows, so the restrictions cannot be lifted — an empty owner password would let any reader
+    /// past the user password with every permission.
+    /// </summary>
     public string OwnerPassword { get; init; } = "";
 
     public PdfPermissions Permissions { get; init; } = PdfPermissions.All;

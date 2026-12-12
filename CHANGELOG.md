@@ -6,6 +6,84 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html):
 from 1.0 on, the public API only changes in a way that breaks code in a major version.
 
+## [1.5.0] - 2026-12-13
+
+A review of everything Papira reads from outside — markup, style sheets, pictures, fonts and the network —
+and of what an encrypted or signed file holds. Most of what it found needed input written to do harm, which
+is exactly what a template filled with someone else's data can be. Updating is recommended for anyone who
+lays out markup, pictures or fonts they did not write themselves.
+
+### Security
+
+- An encrypted document with a user password but no owner password opened without either. A reader tries
+  the empty password as the owner's before it asks for one, and an empty owner password was accepted as
+  that, with every permission. A missing owner password is now a random one nobody knows, so the user
+  password protects the file and the permissions hold.
+- Markup could read any file on the machine: an absolute path or a `file:` address was read without a
+  `BaseDirectory`, and a path with `..` climbed out of one. A file is now read only from inside
+  `HtmlOptions.BaseDirectory`, by a path relative to it, and only up to a size: a device such as
+  `/dev/zero`, which never ends, or a pipe, which never begins, is not opened. On Windows a path to another
+  machine could have handed it the credentials of the process; it now names nothing. Markup that relied
+  on absolute paths should set `BaseDirectory` or register its pictures with `Resource`.
+- A picture or style sheet fetched over the network followed redirections without checking where they
+  led, so an address outside could send the request to one inside the machine's own network. Every
+  redirection is now checked like the address it came from, the address is checked again as the
+  connection is made, which a name that resolves differently the second time cannot get past, and the
+  shared address space of carrier-grade NAT, the benchmarking and multicast ranges, and IPv4 addresses
+  carried inside IPv6 ones count as private.
+- Input that ended the process with a stack overflow, which nothing can catch: a `calc()` nested in
+  brackets a thousand deep, an SVG pattern that fills with itself, and a font whose contextual lookups call
+  themselves.
+- Input that took minutes or hours, or ran the process out of memory, from a few kilobytes: nested boxes
+  with a padding, a margin or a border, nested rows of items as wide as their content, one CSS rule with
+  many descendant selectors, a style sheet past its rule limit by way of commas, nested `repeat()` in a
+  grid, many `<use>` of one large SVG group, markup made of ampersands, a row or column span of two
+  billion, a lossy WebP or a PNG that states a size its data cannot fill, and fonts with repeated coverage
+  tables, recursive CFF subroutines or a compressed SVG glyph that expands without end.
+- A damaged picture, or a damaged table read late from a font, could stop the document with an exception
+  of the wrong kind; each now fails as damaged input (`InvalidDataException`), and in markup a picture
+  that is damaged past its header is left out like any other that cannot be read.
+
+### Fixed
+
+- An encrypted document wrote its language and the names of its attachments unencrypted, so a reader that
+  decrypted them got nothing: the language was lost, and an attachment could no longer be found by name.
+- A name in the file with a character beyond ASCII, such as the media type of an attachment, lost the
+  character; names are written as UTF-8 now.
+- A password typed as letters and accents apart, as some keyboards send them, did not open the file its
+  composed form protected. Passwords are prepared with SASLprep, as readers prepare what is typed.
+- A signature made in 2050 or later said 1950.
+- A control character in the title or the other metadata made the XMP packet something no XML parser reads.
+- The dates of the metadata, the information dictionary and the signature are one clock reading, so they
+  agree to the second.
+- A certificate chain too long for the room kept for the signature failed once the whole document had been
+  written; the room is now sized from the chain, and a certificate without its private key is refused
+  before the document is laid out.
+- A box told how tall it is with more content than fits, such as a `<div style="height:20px">` of two
+  lines, stopped the whole document as content that fits on no page. What does not fit is cut off at the
+  bottom of the box.
+- A coordinate too large for any page, such as a margin of `-1e20px`, wrote a broken page.
+- `font-size: 0`, which markup uses to hide the space between inline blocks, stopped the document; a
+  negative size is ignored, as a browser ignores it.
+- A font size, page size or margin that is not a number — NaN or infinity — is refused where it is set,
+  rather than laying out a page of no size or a paragraph of one letter a line.
+- Allowing style sheets to be fetched also fetched the pictures, and set the limits the pictures were
+  allowed with; each kind now keeps its own.
+
+### Changed
+
+- A long paragraph in an item as wide as its content is broken into lines once rather than at every
+  measure, and the second pass of a document that prints its page count no longer shapes all its text
+  again.
+- A document holds each page at the size it came to rather than in a 16 KB buffer, which matters most to
+  a layout that runs to the page limit.
+- Encrypting reuses one cipher for the whole file, and the key is cleared once the file is written.
+- Pictures fetched over the network are fetched eight at a time, and one document fetches at most 256 MB.
+- Papira is tested on .NET 11 as well as .NET 8 and .NET 10. The package still targets .NET 8 and .NET 10,
+  and runs on .NET 11 as it is.
+- The tests use xUnit v3 on Microsoft.Testing.Platform, and the build uses the .NET 11 SDK. The actions the
+  build runs on are pinned to the exact commit of each release.
+
 ## [1.4.2] - 2026-10-07
 
 ### Changed
@@ -194,6 +272,7 @@ First public release.
 - Deterministic output: identical input (with a fixed `CreationDate`) produces byte-identical files.
 - Hardened parsing of untrusted fonts and images: size limits, bounded decompression and validation of all offsets.
 
+[1.5.0]: https://github.com/mertgundoganx/Papira/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/mertgundoganx/Papira/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/mertgundoganx/Papira/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/mertgundoganx/Papira/compare/v1.3.0...v1.4.0

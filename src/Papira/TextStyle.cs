@@ -55,7 +55,7 @@ public sealed record TextStyle
     /// </summary>
     public TextStyle FontFamily(string family, params string[] fallbacks) =>
         this with { Family = family, FallbackFamilies = fallbacks.Length > 0 ? fallbacks.ToArray() : FallbackFamilies };
-    public TextStyle FontSize(float size) => this with { Size = size > 0 ? size : throw new ArgumentOutOfRangeException(nameof(size)) };
+    public TextStyle FontSize(float size) => this with { Size = float.IsFinite(size) && size > 0 ? size : throw new ArgumentOutOfRangeException(nameof(size), size, "A font size is a finite number of points greater than zero.") };
     public TextStyle FontWeight(FontWeight weight) => this with { Weight = weight };
     public TextStyle Thin() => FontWeight(Papira.FontWeight.Thin);
     public TextStyle Light() => FontWeight(Papira.FontWeight.Light);

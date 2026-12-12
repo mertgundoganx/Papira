@@ -112,7 +112,14 @@ internal static class CmsSignature
             {
                 writer.WriteObjectIdentifier(SigningTimeAttribute);
                 using (writer.PushSetOf())
-                    writer.WriteUtcTime(signedAt.ToUniversalTime());
+                {
+                    // UTCTime has two digits for the year and stands for 1950–2049 (RFC 5280, 4.1.2.5).
+                    var utc = signedAt.ToUniversalTime();
+                    if (utc.Year is >= 1950 and < 2050)
+                        writer.WriteUtcTime(utc);
+                    else
+                        writer.WriteGeneralizedTime(utc, omitFractionalSeconds: true);
+                }
             }
         }
 
@@ -121,11 +128,17 @@ internal static class CmsSignature
 
     private static (byte[] Signature, string Algorithm) Sign(X509Certificate2 certificate, byte[] attributes)
     {
-        if (certificate.GetRSAPrivateKey() is { } rsa)
-            return (rsa.SignData(attributes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), RsaEncryption);
+        using (var rsa = certificate.GetRSAPrivateKey())
+        {
+            if (rsa != null)
+                return (rsa.SignData(attributes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), RsaEncryption);
+        }
 
-        if (certificate.GetECDsaPrivateKey() is { } ecdsa)
-            return (ecdsa.SignData(attributes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence), EcdsaWithSha256);
+        using (var ecdsa = certificate.GetECDsaPrivateKey())
+        {
+            if (ecdsa != null)
+                return (ecdsa.SignData(attributes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence), EcdsaWithSha256);
+        }
 
         throw new InvalidOperationException(
             "The certificate has no private key Papira can sign with. Load it with its key — a PKCS #12 (.pfx) file, say — and make sure the key is an RSA or an elliptic curve one.");

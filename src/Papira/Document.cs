@@ -144,6 +144,9 @@ public sealed class PageDescriptor
 
     public PageDescriptor Size(PageSize size)
     {
+        if (!(float.IsFinite(size.Width) && float.IsFinite(size.Height) && size.Width > 0 && size.Height > 0))
+            throw new ArgumentOutOfRangeException(nameof(size), "A page is a finite number of points wide and high, greater than zero.");
+
         PageSize = size;
         return this;
     }
@@ -160,6 +163,10 @@ public sealed class PageDescriptor
 
     public PageDescriptor Margin(float left, float top, float right, float bottom)
     {
+        // A margin that is not a number used to come out as a page of no size at all.
+        if (!(float.IsFinite(left) && float.IsFinite(top) && float.IsFinite(right) && float.IsFinite(bottom)))
+            throw new ArgumentOutOfRangeException(nameof(left), "A margin is a finite number of points.");
+
         (LeftMargin, TopMargin, RightMargin, BottomMargin) = (left, top, right, bottom);
         return this;
     }

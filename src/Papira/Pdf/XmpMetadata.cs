@@ -88,8 +88,27 @@ internal static class XmpMetadata
         return Encoding.UTF8.GetBytes(builder.ToString());
     }
 
-    private static string Escape(string value) =>
-        value.Replace("&", "&amp;", StringComparison.Ordinal)
-            .Replace("<", "&lt;", StringComparison.Ordinal)
-            .Replace(">", "&gt;", StringComparison.Ordinal);
+    /// <summary>
+    /// Escapes text for the XML of the packet. Control characters XML cannot hold at all, which text copied
+    /// out of a database sometimes carries, are left out, or the packet would not be XML.
+    /// </summary>
+    private static string Escape(string value)
+    {
+        var builder = new StringBuilder(value.Length);
+        foreach (var c in value)
+        {
+            switch (c)
+            {
+                case '&': builder.Append("&amp;"); break;
+                case '<': builder.Append("&lt;"); break;
+                case '>': builder.Append("&gt;"); break;
+                case < ' ' and not ('\t' or '\n' or '\r'):
+                case '\uFFFE' or '\uFFFF':
+                    break;
+                default: builder.Append(c); break;
+            }
+        }
+
+        return builder.ToString();
+    }
 }

@@ -14,7 +14,9 @@ internal sealed class WebpLossy
     private const int EntropyNodes = 11;
 
     private readonly byte[] _data;
-    private readonly byte[,,,] _coefficientProbabilities = new byte[BlockTypes, CoefficientBands, PreviousContexts, EntropyNodes];
+
+    // Laid out flat, type by band by context, so that the eleven probabilities of one token are a slice.
+    private readonly byte[] _coefficientProbabilities = new byte[BlockTypes * CoefficientBands * PreviousContexts * EntropyNodes];
     private readonly short[,] _dequant = new short[4, 6]; // per segment: y dc/ac, y2 dc/ac, uv dc/ac
 
     private int _width;
@@ -80,7 +82,7 @@ internal sealed class WebpLossy
         _height = height;
         _mbCols = (width + 15) / 16;
         _mbRows = (height + 15) / 16;
-        Allocate();
+        AllocateModes();
 
         var header = new BoolDecoder(_data, start, partitionSize);
 
@@ -103,6 +105,11 @@ internal sealed class WebpLossy
 
         ReadModes(ref header);
 
+        // The modes of every macroblock have been read, and with them at least a bit or two of the first
+        // partition per macroblock, so a picture that claims to be far larger than its data has already
+        // been turned away before the planes, which are the large allocation, are made.
+        AllocatePlanes();
+
         _aboveContext = new bool[_mbCols * 9];
         var coefficients = new short[25 * 16];
 
@@ -115,6 +122,9 @@ internal sealed class WebpLossy
                 DecodeMacroblock(ref tokens[row & (partitions - 1)], coefficients, row, col);
             }
 
+            if (tokens[row & (partitions - 1)].Overrun)
+                throw new InvalidDataException("The coefficients of the lossy picture run past the end of its data.");
+
             // The rightmost column is extended so that the diagonal predictors of the next row find pixels.
             var last = _yOrigin + row * 16 * _yStride + _mbCols * 16;
             for (var i = 0; i < 4; i++)
@@ -125,7 +135,18 @@ internal sealed class WebpLossy
             FilterFrame();
     }
 
-    private void Allocate()
+    private void AllocateModes()
+    {
+        var count = _mbCols * _mbRows;
+        _yModes = new byte[count];
+        _uvModes = new byte[count];
+        _segments = new byte[count];
+        _skips = new bool[count];
+        _hasCoefficients = new bool[count];
+        _blockModes = new byte[count * 16];
+    }
+
+    private void AllocatePlanes()
     {
         // One row above and one column to the left hold the values prediction uses outside the picture,
         // and the padding on the right holds the pixels the diagonal predictors read past a macroblock.
@@ -136,14 +157,6 @@ internal sealed class WebpLossy
         _v = new byte[_uvStride * (_mbRows * 8 + 8)];
         _yOrigin = _yStride + 8;
         _uvOrigin = _uvStride + 8;
-
-        var count = _mbCols * _mbRows;
-        _yModes = new byte[count];
-        _uvModes = new byte[count];
-        _segments = new byte[count];
-        _skips = new bool[count];
-        _hasCoefficients = new bool[count];
-        _blockModes = new byte[count * 16];
     }
 
     // ---- Header ------------------------------------------------------------------------------------
@@ -264,7 +277,7 @@ internal sealed class WebpLossy
                 {
                     for (var l = 0; l < EntropyNodes; l++, index++)
                     {
-                        _coefficientProbabilities[i, j, k, l] = bits.ReadBool(updates[index]) != 0
+                        _coefficientProbabilities[index] = bits.ReadBool(updates[index]) != 0
                             ? (byte)bits.ReadLiteral(8)
                             : defaults[index];
                     }
@@ -317,6 +330,9 @@ internal sealed class WebpLossy
 
                 _uvModes[mb] = (byte)bits.ReadTree(Vp8Tables.UvModeTree, Vp8Tables.KeyFrameUvModeProbabilities);
             }
+
+            if (bits.Overrun)
+                throw new InvalidDataException("The modes of the lossy picture run past the end of its first partition.");
         }
     }
 
@@ -460,19 +476,11 @@ internal sealed class WebpLossy
         return nonZero;
     }
 
-    private byte[] Probabilities(int type, int band, int context)
-    {
-        var probabilities = _probabilityScratch;
-        for (var i = 0; i < EntropyNodes; i++)
-            probabilities[i] = _coefficientProbabilities[type, band, context, i];
-
-        return probabilities;
-    }
-
-    private readonly byte[] _probabilityScratch = new byte[EntropyNodes];
+    private ReadOnlySpan<byte> Probabilities(int type, int band, int context) =>
+        _coefficientProbabilities.AsSpan(((type * CoefficientBands + band) * PreviousContexts + context) * EntropyNodes, EntropyNodes);
 
     /// <summary>Reads how large a coefficient is, once it is known not to be zero.</summary>
-    private static int ReadMagnitude(ref BoolDecoder tokens, byte[] probabilities)
+    private static int ReadMagnitude(ref BoolDecoder tokens, ReadOnlySpan<byte> probabilities)
     {
         if (tokens.ReadBool(probabilities[2]) == 0)
             return 1;
@@ -1238,6 +1246,14 @@ internal sealed class WebpLossy
     /// </summary>
     internal struct BoolDecoder
     {
+        /// <summary>
+        /// How far past its end a partition may be read before it counts as cut short. The decoder reads
+        /// two bytes ahead of the bits it has used, so an encoder that trims its last bytes can leave a
+        /// whole stream that runs a little past its end; a stream that runs a long way past it is missing
+        /// its data, and would otherwise decode as zeros into a picture of any size the header claims.
+        /// </summary>
+        private const int Slack = 64;
+
         private readonly byte[] _data;
         private readonly int _end;
         private int _position;
@@ -1255,7 +1271,18 @@ internal sealed class WebpLossy
             _shift = 0;
         }
 
-        private byte Next() => _position < _end ? _data[_position++] : (byte)0;
+        /// <summary>Whether the partition has been read so far past its end that its data must be missing.</summary>
+        public readonly bool Overrun => _position - _end > Slack;
+
+        private byte Next()
+        {
+            if (_position < _end)
+                return _data[_position++];
+
+            // The position keeps counting past the end, so that Overrun can tell how much is missing.
+            _position++;
+            return 0;
+        }
 
         public uint ReadBool(int probability)
         {

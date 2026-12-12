@@ -14,6 +14,11 @@ internal static class CffCharstrings
 {
     private const int MaxDepth = 10;
 
+    // How many operators and numbers one walk may read. A subroutine is followed again at every call, so
+    // subroutines that each call the next many times multiply the work; real fonts need a small fraction
+    // of this even when every glyph is kept, and a font that needs more keeps all its subroutines.
+    private const int MaxOperations = 32_000_000;
+
     public static int Bias(int count) => count < 1240 ? 107 : count < 33900 ? 1131 : 32768;
 
     /// <summary>
@@ -62,8 +67,12 @@ internal static class CffCharstrings
         return true;
     }
 
-    /// <summary>Rewrites the calls of a charstring to the numbers the subroutines have in the subset.</summary>
-    public static byte[] Rewrite(
+    /// <summary>
+    /// Rewrites the calls of a charstring to the numbers the subroutines have in the subset. Returns null
+    /// when the charstring does not read the way the walk found it, and the caller then keeps every
+    /// subroutine as it is.
+    /// </summary>
+    public static byte[]? Rewrite(
         ReadOnlySpan<byte> charstring,
         int[] localMap,
         int[] globalMap,
@@ -85,7 +94,9 @@ internal static class CffCharstrings
             var b = charstring[i];
             if (b >= 32 || b == 28)
             {
-                var (value, size) = Number(charstring, i);
+                if (!TryNumber(charstring, i, out var value, out var size))
+                    return null;
+
                 lastNumberStart = output.Count;
                 lastNumber = value;
                 for (var k = 0; k < size; k++)
@@ -103,6 +114,12 @@ internal static class CffCharstrings
                     var global = b == 29;
                     var index = lastNumber + (global ? oldGlobalBias : oldLocalBias);
                     var map = global ? globalMap : localMap;
+
+                    // The walk only lets through calls whose number is written just before them and leads
+                    // to a subroutine; anything else means this reading has drifted from the walk's.
+                    if (lastNumberStart < 0 || (uint)index >= (uint)map.Length)
+                        return null;
+
                     var replacement = map[index] - (global ? newGlobalBias : newLocalBias);
 
                     // The index sits on the stack as the number just before the call, so it is rewritten there.
@@ -146,6 +163,14 @@ internal static class CffCharstrings
                     stack = 0;
                     break;
 
+                case 11 or 14:
+                    // A subroutine ends at its return and a glyph at its endchar; whatever follows is never
+                    // read, by the walk or by a viewer, so it is carried over as it is.
+                    for (var k = i; k < charstring.Length; k++)
+                        output.Add(charstring[k]);
+
+                    return [.. output];
+
                 default:
                     output.Add(b);
                     i++;
@@ -157,19 +182,36 @@ internal static class CffCharstrings
         return [.. output];
     }
 
-    private static (int Value, int Size) Number(ReadOnlySpan<byte> data, int index)
+    /// <summary>Reads the number at <paramref name="index"/>, or returns false when the charstring ends inside it.</summary>
+    private static bool TryNumber(ReadOnlySpan<byte> data, int index, out int value, out int size)
     {
         var b = data[index];
-        return b switch
+        size = b switch
         {
-            28 => ((short)((data[index + 1] << 8) | data[index + 2]), 3),
-            < 247 => (b - 139, 1),
-            < 251 => ((b - 247) * 256 + data[index + 1] + 108, 2),
-            < 255 => (-((b - 251) * 256) - data[index + 1] - 108, 2),
+            28 => 3,
+            < 247 => 1,
+            < 255 => 2,
+            _ => 5,
+        };
+
+        if (index + size > data.Length)
+        {
+            value = 0;
+            return false;
+        }
+
+        value = b switch
+        {
+            28 => (short)((data[index + 1] << 8) | data[index + 2]),
+            < 247 => b - 139,
+            < 251 => (b - 247) * 256 + data[index + 1] + 108,
+            < 255 => -((b - 251) * 256) - data[index + 1] - 108,
 
             // A 16.16 fixed point number; only its integer part can be a subroutine index.
-            _ => ((data[index + 1] << 8) | data[index + 2], 5),
+            _ => (data[index + 1] << 8) | data[index + 2],
         };
+
+        return true;
     }
 
     private static void WriteNumber(List<byte> output, int value)
@@ -202,6 +244,7 @@ internal static class CffCharstrings
     {
         private readonly int _localBias = Bias(localSubrs.Count);
         private readonly int _globalBias = Bias(globalSubrs.Count);
+        private int _operations;
 
         public bool Walk(ReadOnlySpan<byte> charstring, int depth, ref int stems)
         {
@@ -223,10 +266,15 @@ internal static class CffCharstrings
 
             for (var i = 0; i < charstring.Length;)
             {
+                if (++_operations > MaxOperations)
+                    return false;
+
                 var b = charstring[i];
                 if (b >= 32 || b == 28)
                 {
-                    var (value, size) = Number(charstring, i);
+                    if (!TryNumber(charstring, i, out var value, out var size))
+                        return false;
+
                     lastNumber = value;
                     lastWasNumber = true;
                     i += size;

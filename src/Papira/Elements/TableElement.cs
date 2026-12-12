@@ -69,7 +69,9 @@ internal sealed class TableElement : Element
         foreach (var cell in cells)
         {
             var columnSpan = Math.Clamp(cell.ColumnSpan, 1, Columns.Count);
-            var rowSpan = Math.Max(1, cell.RowSpan);
+            // A cell cannot span more rows than the table has cells to fill them; a larger span is held to
+            // that, rather than sizing arrays for it.
+            var rowSpan = Math.Clamp(cell.RowSpan, 1, Math.Max(1, cells.Count));
 
             while (true)
             {

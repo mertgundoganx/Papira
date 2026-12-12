@@ -232,9 +232,12 @@ internal static class HtmlValues
             public CssLength Scaled(float factor) => Number is { } number ? new CssLength(number * factor) : Length * factor;
         }
 
-        public static Value? Sum(string text, ref int position, float fontSize)
+        /// <summary>How deeply the brackets of a sum may be nested.</summary>
+        private const int MaxDepth = 32;
+
+        public static Value? Sum(string text, ref int position, float fontSize, int depth = 0)
         {
-            if (Product(text, ref position, fontSize) is not { } total)
+            if (Product(text, ref position, fontSize, depth) is not { } total)
                 return null;
 
             while (true)
@@ -244,7 +247,7 @@ internal static class HtmlValues
                     return total;
 
                 var plus = text[position++] == '+';
-                if (Product(text, ref position, fontSize) is not { } next)
+                if (Product(text, ref position, fontSize, depth) is not { } next)
                     return null;
 
                 // A number and a length cannot be added; such a sum means nothing and is left unread.
@@ -257,9 +260,9 @@ internal static class HtmlValues
             }
         }
 
-        private static Value? Product(string text, ref int position, float fontSize)
+        private static Value? Product(string text, ref int position, float fontSize, int depth)
         {
-            if (Factor(text, ref position, fontSize) is not { } total)
+            if (Factor(text, ref position, fontSize, depth) is not { } total)
                 return null;
 
             while (true)
@@ -269,7 +272,7 @@ internal static class HtmlValues
                     return total;
 
                 var times = text[position++] == '*';
-                if (Factor(text, ref position, fontSize) is not { } next)
+                if (Factor(text, ref position, fontSize, depth) is not { } next)
                     return null;
 
                 if (times)
@@ -292,7 +295,7 @@ internal static class HtmlValues
             }
         }
 
-        private static Value? Factor(string text, ref int position, float fontSize)
+        private static Value? Factor(string text, ref int position, float fontSize, int depth)
         {
             SkipSpace(text, ref position);
             if (position >= text.Length)
@@ -300,8 +303,13 @@ internal static class HtmlValues
 
             if (text[position] == '(')
             {
+                // Each bracket is a call deeper, and a stack overflow cannot be caught: it ends the process.
+                // No sum a person writes is nested this deep.
+                if (depth >= MaxDepth)
+                    return null;
+
                 position++;
-                var inner = Sum(text, ref position, fontSize);
+                var inner = Sum(text, ref position, fontSize, depth + 1);
                 SkipSpace(text, ref position);
                 if (inner == null || position >= text.Length || text[position] != ')')
                     return null;

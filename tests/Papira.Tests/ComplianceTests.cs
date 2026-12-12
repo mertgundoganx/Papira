@@ -182,6 +182,107 @@ public class ComplianceTests
         Assert.Contains($"/P {expected}/EncryptMetadata true", raw);
     }
 
+    private static byte[] Entry(string raw, string key) =>
+        Convert.FromHexString(Regex.Match(raw, $@"/{key}<([0-9A-F]+)>").Groups[1].Value);
+
+    /// <summary>Whether a password opens the file as its owner (ISO 32000-2, algorithm 12).</summary>
+    private static bool OpensAsOwner(string raw, string password)
+    {
+        var o = Entry(raw, "O");
+        var u = Entry(raw, "U");
+        return PdfEncryptor.Hash(Encoding.UTF8.GetBytes(password), o[32..40], u).AsSpan().SequenceEqual(o.AsSpan(0, 32));
+    }
+
+    /// <summary>Whether a password opens the file as a user (ISO 32000-2, algorithm 11).</summary>
+    private static bool OpensAsUser(string raw, string password)
+    {
+        var u = Entry(raw, "U");
+        return PdfEncryptor.Hash(Encoding.UTF8.GetBytes(password), u[32..40], []).AsSpan().SequenceEqual(u.AsSpan(0, 32));
+    }
+
+    [Fact]
+    public void A_missing_owner_password_does_not_let_the_empty_one_in()
+    {
+        // A reader tries the empty password as the owner's before it asks for one: if it worked, the file
+        // would open without the user password and with every permission.
+        var raw = Encoding.Latin1.GetString(SimpleDocument()
+            .WithSettings(new DocumentSettings { Encryption = new PdfEncryptionSettings { UserPassword = "gizli", Permissions = PdfPermissions.Print } })
+            .GeneratePdf());
+
+        Assert.True(OpensAsUser(raw, "gizli"));
+        Assert.False(OpensAsUser(raw, ""));
+        Assert.False(OpensAsOwner(raw, ""));
+    }
+
+    [Fact]
+    public void Permissions_hold_when_neither_password_is_set()
+    {
+        var raw = Encoding.Latin1.GetString(SimpleDocument()
+            .WithSettings(new DocumentSettings { Encryption = new PdfEncryptionSettings { Permissions = PdfPermissions.None } })
+            .GeneratePdf());
+
+        Assert.True(OpensAsUser(raw, ""));
+        Assert.False(OpensAsOwner(raw, ""));
+    }
+
+    [Fact]
+    public void The_owner_password_opens_the_file_as_its_owner()
+    {
+        var raw = Encoding.Latin1.GetString(SimpleDocument()
+            .WithSettings(new DocumentSettings { Encryption = new PdfEncryptionSettings { UserPassword = "gizli", OwnerPassword = "patron" } })
+            .GeneratePdf());
+
+        Assert.True(OpensAsOwner(raw, "patron"));
+        Assert.False(OpensAsOwner(raw, "gizli"));
+    }
+
+    [Fact]
+    public void A_password_typed_as_decomposed_characters_still_opens_the_file()
+    {
+        var raw = Encoding.Latin1.GetString(SimpleDocument()
+            .WithSettings(new DocumentSettings { Encryption = new PdfEncryptionSettings { UserPassword = "s\u0327ifre\u0301", OwnerPassword = "patron" } })
+            .GeneratePdf());
+
+        // A reader prepares the typed password with SASLprep, which composes it.
+        Assert.True(OpensAsUser(raw, "şifré"));
+    }
+
+    [Fact]
+    public void The_language_and_attachment_names_are_encrypted_too()
+    {
+        var raw = Encoding.Latin1.GetString(SimpleDocument()
+            .WithMetadata(new DocumentMetadata { Title = "Şifreli Fatura", Language = "tr-TR" })
+            .WithAttachment(new DocumentAttachment("fatura.xml", InvoiceXml) { MediaType = "application/xml" })
+            .WithSettings(new DocumentSettings { Encryption = new PdfEncryptionSettings { UserPassword = "gizli" } })
+            .GeneratePdf());
+
+        Assert.DoesNotContain("(tr-TR)", raw);
+        Assert.DoesNotContain(Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes("fatura.xml")), raw);
+    }
+
+    [Fact]
+    public void Names_carry_characters_beyond_ascii_as_utf8()
+    {
+        var raw = Encoding.Latin1.GetString(SimpleDocument()
+            .WithAttachment(new DocumentAttachment("veri.bin", [1, 2, 3]) { MediaType = "application/x-ş" })
+            .GeneratePdf());
+
+        Assert.Contains("/Subtype/application#2Fx-#C5#9F", raw);
+    }
+
+    [Fact]
+    public void Control_characters_in_the_metadata_are_left_out_of_its_xml()
+    {
+        var raw = Encoding.UTF8.GetString(SimpleDocument()
+            .WithMetadata(new DocumentMetadata { Title = "Fatura\u0001 2026", Author = "Papira" })
+            .WithSettings(new DocumentSettings { Standard = PdfStandard.PdfA2b })
+            .GeneratePdf());
+
+        Assert.Contains(">Fatura 2026<", raw);
+        var xmp = raw[raw.IndexOf("<x:xmpmeta", StringComparison.Ordinal)..raw.IndexOf("</x:xmpmeta>", StringComparison.Ordinal)];
+        Assert.DoesNotContain('\u0001', xmp);
+    }
+
     [Fact]
     public void Each_encrypted_file_uses_a_fresh_key()
     {

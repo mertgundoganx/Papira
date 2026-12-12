@@ -16,18 +16,36 @@ internal sealed class PaddingElement : ContainerElement
 
     private bool _started;
 
-    /// <summary>How much is padded away at the top and at the bottom of the space given on this page.</summary>
-    private (float Top, float Bottom) Edges(Size available, LayoutContext context)
+    /// <summary>
+    /// How much is padded away at the top and at the bottom of the space given on this page, and how the
+    /// content measures in what is left.
+    /// </summary>
+    /// <remarks>
+    /// The content is measured once where it can be: measuring it a second time at every level of nested
+    /// boxes made the cost double with each level, and a few dozen nested boxes of markup never finished.
+    /// Content that does not fit, or carries on over the page, measures the same with the bottom padding
+    /// kept aside or not, so only content that fits while its bottom padding does not is measured again.
+    /// </remarks>
+    private ((float Top, float Bottom) Edges, SpacePlan Plan) Fit(Size available, LayoutContext context)
     {
+        var width = Math.Max(0, available.Width - Left - Right);
         if (!AtTheEnds)
-            return (Top, Bottom);
+            return ((Top, Bottom), Child.Measure(new Size(width, Math.Max(0, available.Height - Top - Bottom)), context));
 
         var top = _started ? 0 : Top;
+        var plan = Child.Measure(new Size(width, Math.Max(0, available.Height - top)), context);
 
         // The padding below the content is only drawn once the content itself has ended.
-        var plan = Child.Measure(new Size(Math.Max(0, available.Width - Left - Right), Math.Max(0, available.Height - top)), context);
-        return (top, plan.Kind == SpacePlanKind.Partial ? 0 : Bottom);
+        if (plan.Kind != SpacePlanKind.Full || Bottom <= 0)
+            return ((top, plan.Kind == SpacePlanKind.Partial ? 0 : Bottom), plan);
+
+        if (plan.Height + Bottom <= available.Height - top + Size.Epsilon)
+            return ((top, Bottom), plan);
+
+        return ((top, Bottom), Child.Measure(new Size(width, Math.Max(0, available.Height - top - Bottom)), context));
     }
+
+    private (float Top, float Bottom) Edges(Size available, LayoutContext context) => Fit(available, context).Edges;
 
     private Size Inner(Size available, (float Top, float Bottom) edges) =>
         new(Math.Max(0, available.Width - Left - Right), Math.Max(0, available.Height - edges.Top - edges.Bottom));
@@ -36,11 +54,10 @@ internal sealed class PaddingElement : ContainerElement
     {
         // Padding wider than the space leaves nothing for the content, which overflows rather than
         // moving to a page where it would not fit either.
-        var edges = Edges(available, context);
+        var (edges, plan) = Fit(available, context);
         if (edges.Top + edges.Bottom > available.Height + Size.Epsilon)
             return SpacePlan.Wrap;
 
-        var plan = Child.Measure(Inner(available, edges), context);
         return plan.HasContent
             ? plan with { Width = plan.Width + Left + Right, Height = plan.Height + edges.Top + edges.Bottom }
             : plan;
@@ -192,10 +209,22 @@ internal sealed class ConstrainedElement : ContainerElement
         if (continues && !Splits)
             return SpacePlan.Wrap;
 
+        // A box that has been drawn to the height it may take is over, even where what it holds is not:
+        // the rest overflows the box. Asking for it on the next page, with no room left in the box, used to
+        // fail the whole document as content that fits on no page.
+        var remaining = limits.Vertical.Max - _used;
+        if (_drawn && remaining <= Size.Epsilon)
+            return SpacePlan.Empty;
+
         var inner = Inner(available, limits);
         var plan = Child.Measure(inner, context);
         if (plan.IsWrap && !continues)
             return plan;
+
+        // Where the box rather than the page cut what it holds, the box ends here and what did not fit is
+        // left out, as a browser clips the overflow of a box it is told to hide it in.
+        if (plan.Kind == SpacePlanKind.Partial && !continues && remaining <= available.Height + Size.Epsilon)
+            plan = SpacePlan.Full(plan.Width, plan.Height);
 
         var width = Math.Max(plan.HasContent ? plan.Width : 0, limits.Horizontal.Min);
         if (continues)

@@ -86,24 +86,25 @@ internal sealed class GlyphSubstitution : LayoutTable
 
     // ---- Reading -----------------------------------------------------------------------------------
 
-    private static LayoutSubtable? ReadSubtable(byte[] data, int subtable, int type, int glyphCount)
+    private static LayoutSubtable? ReadSubtable(LayoutReader reader, int subtable, int type)
     {
-        var format = U16(data, subtable);
+        var format = U16(reader.Data, subtable);
         return type switch
         {
-            1 => ReadSingle(data, subtable, format, glyphCount),
-            2 => ReadMultiple(data, subtable, format, glyphCount),
-            3 => ReadAlternate(data, subtable, format, glyphCount),
-            4 => ReadLigature(data, subtable, format, glyphCount),
-            5 => ReadContext(data, subtable, format, glyphCount, false),
-            6 => ReadContext(data, subtable, format, glyphCount, true),
+            1 => ReadSingle(reader, subtable, format),
+            2 => ReadMultiple(reader, subtable, format),
+            3 => ReadAlternate(reader, subtable, format),
+            4 => ReadLigature(reader, subtable, format),
+            5 => ReadContext(reader, subtable, format, false),
+            6 => ReadContext(reader, subtable, format, true),
             _ => null,
         };
     }
 
-    private static SingleSubtable? ReadSingle(byte[] data, int subtable, int format, int glyphCount)
+    private static SingleSubtable? ReadSingle(LayoutReader reader, int subtable, int format)
     {
-        var coverage = ReadCoverage(data, subtable + U16(data, subtable + 2), glyphCount);
+        var data = reader.Data;
+        var coverage = reader.Coverage(subtable + U16(data, subtable + 2));
         if (format == 1)
         {
             var delta = (short)U16(data, subtable + 4);
@@ -114,6 +115,7 @@ internal sealed class GlyphSubstitution : LayoutTable
             return null;
 
         var count = U16(data, subtable + 4);
+        reader.Charge(count, sizeof(ushort));
         var glyphs = new ushort[count];
         for (var i = 0; i < count; i++)
             glyphs[i] = U16(data, subtable + 6 + i * 2);
@@ -121,18 +123,21 @@ internal sealed class GlyphSubstitution : LayoutTable
         return new SingleSubtable(coverage, glyphs, 0);
     }
 
-    private static MultipleSubtable? ReadMultiple(byte[] data, int subtable, int format, int glyphCount)
+    private static MultipleSubtable? ReadMultiple(LayoutReader reader, int subtable, int format)
     {
         if (format != 1)
             return null;
 
-        var coverage = ReadCoverage(data, subtable + U16(data, subtable + 2), glyphCount);
+        var data = reader.Data;
+        var coverage = reader.Coverage(subtable + U16(data, subtable + 2));
         var count = U16(data, subtable + 4);
+        reader.Charge(count, 8);
         var sequences = new ushort[count][];
         for (var i = 0; i < count; i++)
         {
             var sequence = subtable + U16(data, subtable + 6 + i * 2);
             var glyphCountInSequence = Math.Min((int)U16(data, sequence), MaxSequenceLength);
+            reader.Charge(glyphCountInSequence, sizeof(ushort));
             var glyphs = new ushort[glyphCountInSequence];
             for (var g = 0; g < glyphCountInSequence; g++)
                 glyphs[g] = U16(data, sequence + 2 + g * 2);
@@ -143,13 +148,15 @@ internal sealed class GlyphSubstitution : LayoutTable
         return new MultipleSubtable(coverage, sequences);
     }
 
-    private static AlternateSubtable? ReadAlternate(byte[] data, int subtable, int format, int glyphCount)
+    private static AlternateSubtable? ReadAlternate(LayoutReader reader, int subtable, int format)
     {
         if (format != 1)
             return null;
 
-        var coverage = ReadCoverage(data, subtable + U16(data, subtable + 2), glyphCount);
+        var data = reader.Data;
+        var coverage = reader.Coverage(subtable + U16(data, subtable + 2));
         var count = U16(data, subtable + 4);
+        reader.Charge(count, sizeof(ushort));
         var alternates = new ushort[count];
         for (var i = 0; i < count; i++)
         {
@@ -162,13 +169,15 @@ internal sealed class GlyphSubstitution : LayoutTable
         return new AlternateSubtable(coverage, alternates);
     }
 
-    private static LigatureSubtable? ReadLigature(byte[] data, int subtable, int format, int glyphCount)
+    private static LigatureSubtable? ReadLigature(LayoutReader reader, int subtable, int format)
     {
         if (format != 1)
             return null;
 
-        var coverage = ReadCoverage(data, subtable + U16(data, subtable + 2), glyphCount);
+        var data = reader.Data;
+        var coverage = reader.Coverage(subtable + U16(data, subtable + 2));
         var setCount = U16(data, subtable + 4);
+        reader.Charge(setCount, 8);
         var sets = new Ligature[setCount][];
         var total = 0;
 
@@ -180,11 +189,13 @@ internal sealed class GlyphSubstitution : LayoutTable
             if (total > MaxLigatures)
                 throw new InvalidDataException("The font has more ligatures than Papira supports.");
 
+            reader.Charge(count, 16);
             var ligatures = new Ligature[count];
             for (var l = 0; l < count; l++)
             {
                 var ligature = set + U16(data, set + 2 + l * 2);
                 var componentCount = Math.Min((int)U16(data, ligature + 2), MaxSequenceLength);
+                reader.Charge(componentCount, sizeof(ushort));
                 var components = new ushort[Math.Max(componentCount - 1, 0)];
                 for (var c = 0; c < components.Length; c++)
                     components[c] = U16(data, ligature + 4 + c * 2);
@@ -292,11 +303,14 @@ internal sealed class GlyphSubstitution : LayoutTable
             if (index < 0 || index >= sets.Length)
                 return 0;
 
+            // One buffer for every ligature tried: memory taken on the stack inside the loop would only be
+            // given back when the method returns, and a set can hold tens of thousands of ligatures.
+            Span<int> buffered = stackalloc int[MaxSequenceLength + 1];
             foreach (var ligature in sets[index])
             {
                 var next = position;
                 var matched = true;
-                Span<int> positions = stackalloc int[Math.Min(ligature.Components.Length, MaxSequenceLength) + 1];
+                var positions = buffered[..(Math.Min(ligature.Components.Length, MaxSequenceLength) + 1)];
                 positions[0] = position;
 
                 for (var c = 0; c < ligature.Components.Length; c++)

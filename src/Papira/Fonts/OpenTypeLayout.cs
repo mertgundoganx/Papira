@@ -145,6 +145,12 @@ internal abstract class LayoutTable : ILayoutEngine
     protected const int MaxSequenceLength = 64;
     protected const int MaxApplications = 100_000;
 
+    // How deeply context rules may run other lookups inside one another. This is the limit HarfBuzz
+    // keeps (HB_MAX_NESTING_LEVEL), so a font that nests deeply is shaped the way HarfBuzz shapes it;
+    // each level only takes a few small frames, so even lookups that call themselves cannot use up the
+    // stack.
+    private const int MaxNesting = 64;
+
     private readonly LayoutLookup?[] _lookups;
     private readonly Dictionary<long, int[]> _features;
     private readonly GlyphKind[] _kinds;
@@ -206,6 +212,7 @@ internal abstract class LayoutTable : ILayoutEngine
     protected void RunStages(uint script, uint[][] stages, ShapingBuffer buffer)
     {
         var budget = MaxApplications;
+        StartRun(buffer);
 
         foreach (var stage in Plan(script, stages))
         {
@@ -275,6 +282,7 @@ internal abstract class LayoutTable : ILayoutEngine
 
         var applied = false;
         var budget = MaxApplications;
+        StartRun(buffer);
         buffer.ActiveMask = mask;
         buffer.StepOverJoiners = stepOverJoiners;
 
@@ -314,6 +322,7 @@ internal abstract class LayoutTable : ILayoutEngine
     public void ApplyStage(uint script, (uint Feature, uint Mask, bool StepOverJoiners)[] features, ShapingBuffer buffer)
     {
         var budget = MaxApplications;
+        StartRun(buffer);
         foreach (var (index, mask, stepOver) in StagePlan(script, features))
         {
             if ((uint)index >= (uint)_lookups.Length || _lookups[index] is not { } lookup)
@@ -499,32 +508,78 @@ internal abstract class LayoutTable : ILayoutEngine
         _ => false,
     };
 
+    /// <summary>
+    /// Every pass over the buffer starts with the full allowance of nested lookups. The allowance is
+    /// kept on the buffer, which belongs to this run alone, rather than on the table, which is shared.
+    /// </summary>
+    private static void StartRun(ShapingBuffer buffer)
+    {
+        buffer.Nesting = 0;
+        buffer.NestedBudget = MaxApplications;
+    }
+
+    /// <summary>
+    /// Runs a lookup on behalf of a context rule. A rule can name any lookup, its own included, so the
+    /// nesting is limited, and every lookup run this way counts against what the pass may still do.
+    /// </summary>
     public void ApplyNested(ShapingBuffer buffer, int position, int lookupIndex)
     {
-        if ((uint)lookupIndex < (uint)_lookups.Length && _lookups[lookupIndex] is { } lookup)
+        if ((uint)lookupIndex >= (uint)_lookups.Length || _lookups[lookupIndex] is not { } lookup)
+            return;
+
+        if ((uint)position >= (uint)buffer.Length || buffer.Nesting >= MaxNesting || buffer.NestedBudget <= 0)
+            return;
+
+        buffer.NestedBudget--;
+        buffer.Nesting++;
+        try
+        {
             lookup.Apply(this, buffer, position);
+        }
+        finally
+        {
+            buffer.Nesting--;
+        }
     }
 
     // ---- Reading -----------------------------------------------------------------------------------
 
-    /// <summary>What GDEF says about the glyphs of a font; both layout tables are steered by it.</summary>
+    /// <summary>
+    /// What GDEF says about the glyphs of a font; both layout tables are steered by it. A broken table is
+    /// read as an empty one, as the other layout tables are: the text is then drawn without what it says.
+    /// </summary>
     internal static GlyphDefinitions ReadDefinitions(TrueTypeFont font)
+    {
+        try
+        {
+            return TryReadDefinitions(font);
+        }
+        catch (Exception e) when (e is IndexOutOfRangeException or ArgumentOutOfRangeException or ArgumentException or OverflowException or InvalidDataException)
+        {
+            return new GlyphDefinitions([], [], []);
+        }
+    }
+
+    private static GlyphDefinitions TryReadDefinitions(TrueTypeFont font)
     {
         if (!font.TryTable("GDEF", out var gdef, out _))
             return new GlyphDefinitions([], [], []);
 
         var data = font.Data;
+        var reader = new LayoutReader(data, font.GlyphCount);
         var kinds = Array.Empty<GlyphKind>();
         if (U16(data, gdef + 4) is var classDef and > 0)
         {
-            var classes = ReadClassDef(data, gdef + classDef, font.GlyphCount);
-            kinds = new GlyphKind[classes.Length];
+            // Every glyph gets a kind, the ones the table leaves out too: that the font classes its glyphs
+            // at all is what tells the shaper not to guess which of them are marks.
+            var classes = reader.ClassDef(gdef + classDef);
+            kinds = new GlyphKind[font.GlyphCount];
             for (var i = 0; i < classes.Length; i++)
                 kinds[i] = classes[i] <= 4 ? (GlyphKind)classes[i] : GlyphKind.Unknown;
         }
 
         var attachClasses = U16(data, gdef + 10) is var markAttach and > 0
-            ? ReadClassDef(data, gdef + markAttach, font.GlyphCount)
+            ? reader.ClassDef(gdef + markAttach)
             : [];
 
         // Mark glyph sets arrived with version 1.2 of the table.
@@ -535,7 +590,7 @@ internal abstract class LayoutTable : ILayoutEngine
             var count = Math.Min((int)U16(data, table + 2), 256);
             sets = new int[count][];
             for (var i = 0; i < count; i++)
-                sets[i] = ReadCoverage(data, table + (int)U32(data, table + 4 + i * 4), font.GlyphCount);
+                sets[i] = reader.Coverage(table + (int)U32(data, table + 4 + i * 4));
         }
 
         return new GlyphDefinitions(kinds, attachClasses, sets);
@@ -551,7 +606,7 @@ internal abstract class LayoutTable : ILayoutEngine
         int length,
         int glyphCount,
         int extensionType,
-        Func<byte[], int, int, int, LayoutSubtable?> readSubtable,
+        Func<LayoutReader, int, int, LayoutSubtable?> readSubtable,
         out LayoutLookup?[] lookups,
         out Dictionary<long, int[]> features)
     {
@@ -613,22 +668,23 @@ internal abstract class LayoutTable : ILayoutEngine
         if (features.Count == 0)
             return false;
 
+        var reader = new LayoutReader(data, glyphCount);
         lookups = new LayoutLookup?[lookupCount];
         for (var i = 0; i < lookupCount; i++)
-            lookups[i] = ReadLookup(data, lookupList + U16(data, lookupList + 2 + i * 2), table, end, glyphCount, extensionType, readSubtable);
+            lookups[i] = ReadLookup(reader, lookupList + U16(data, lookupList + 2 + i * 2), table, end, extensionType, readSubtable);
 
         return true;
     }
 
     private static LayoutLookup? ReadLookup(
-        byte[] data,
+        LayoutReader reader,
         int lookup,
         int table,
         int end,
-        int glyphCount,
         int extensionType,
-        Func<byte[], int, int, int, LayoutSubtable?> readSubtable)
+        Func<LayoutReader, int, int, LayoutSubtable?> readSubtable)
     {
+        var data = reader.Data;
         var type = U16(data, lookup);
         var flags = U16(data, lookup + 2);
         var subtableCount = Math.Min((int)U16(data, lookup + 4), MaxSubtablesPerLookup);
@@ -653,69 +709,12 @@ internal abstract class LayoutTable : ILayoutEngine
             if (subtable < table || subtable >= end)
                 continue;
 
-            var parsed = readSubtable(data, subtable, subtableType, glyphCount);
+            var parsed = reader.Subtable(subtable, subtableType, readSubtable);
             if (parsed != null)
                 subtables.Add(parsed);
         }
 
         return subtables.Count > 0 ? new LayoutLookup(flags, markSet, [.. subtables]) : null;
-    }
-
-    internal static int[] ReadCoverage(byte[] data, int coverage, int glyphCount)
-    {
-        var indices = new int[glyphCount];
-        Array.Fill(indices, -1);
-
-        var format = U16(data, coverage);
-        var count = U16(data, coverage + 2);
-        if (format == 1)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                var glyph = U16(data, coverage + 4 + i * 2);
-                if (glyph < glyphCount)
-                    indices[glyph] = i;
-            }
-        }
-        else if (format == 2)
-        {
-            for (var r = 0; r < count; r++)
-            {
-                var record = coverage + 4 + r * 6;
-                int start = U16(data, record), end = U16(data, record + 2), startIndex = U16(data, record + 4);
-                for (var glyph = start; glyph <= end && glyph < glyphCount; glyph++)
-                    indices[glyph] = startIndex + glyph - start;
-            }
-        }
-
-        return indices;
-    }
-
-    internal static ushort[] ReadClassDef(byte[] data, int classDef, int glyphCount)
-    {
-        var classes = new ushort[glyphCount];
-        var format = U16(data, classDef);
-        if (format == 1)
-        {
-            var start = U16(data, classDef + 2);
-            var count = U16(data, classDef + 4);
-            for (var i = 0; i < count && start + i < glyphCount; i++)
-                classes[start + i] = U16(data, classDef + 6 + i * 2);
-        }
-        else if (format == 2)
-        {
-            var count = U16(data, classDef + 2);
-            for (var r = 0; r < count; r++)
-            {
-                var record = classDef + 4 + r * 6;
-                int start = U16(data, record), end = U16(data, record + 2);
-                var value = U16(data, record + 4);
-                for (var glyph = start; glyph <= end && glyph < glyphCount; glyph++)
-                    classes[glyph] = value;
-            }
-        }
-
-        return classes;
     }
 
     // ---- Context rules -----------------------------------------------------------------------------
@@ -726,42 +725,21 @@ internal abstract class LayoutTable : ILayoutEngine
     /// Reads a context or chaining context subtable, which both tables share: the rules say which glyphs
     /// have to stand around a position, and which lookups run there when they do.
     /// </summary>
-    internal static LayoutSubtable? ReadContext(byte[] data, int subtable, int format, int glyphCount, bool chaining)
+    internal static LayoutSubtable? ReadContext(LayoutReader reader, int subtable, int format, bool chaining)
     {
+        var data = reader.Data;
         switch (format)
         {
             case 1:
             {
-                var coverage = ReadCoverage(data, subtable + U16(data, subtable + 2), glyphCount);
-                var setCount = U16(data, subtable + 4);
-                var sets = new ContextRule[setCount][];
-                for (var i = 0; i < setCount; i++)
-                {
-                    var offset = U16(data, subtable + 6 + i * 2);
-                    if (offset == 0)
-                    {
-                        sets[i] = [];
-                        continue;
-                    }
-
-                    var set = subtable + offset;
-                    var count = U16(data, set);
-                    var rules = new List<ContextRule>(count);
-                    for (var r = 0; r < count; r++)
-                    {
-                        var rule = set + U16(data, set + 2 + r * 2);
-                        rules.Add(chaining ? ReadChainRule(data, rule) : ReadRule(data, rule));
-                    }
-
-                    sets[i] = [.. rules];
-                }
-
+                var coverage = reader.Coverage(subtable + U16(data, subtable + 2));
+                var sets = ReadRuleSets(reader, subtable, subtable + 4, chaining);
                 return new ContextSubtable(coverage, sets, null, null, null);
             }
 
             case 2:
             {
-                var coverage = ReadCoverage(data, subtable + U16(data, subtable + 2), glyphCount);
+                var coverage = reader.Coverage(subtable + U16(data, subtable + 2));
                 int backtrackClassDef = 0, inputClassDef, lookaheadClassDef = 0, setsOffset;
                 if (chaining)
                 {
@@ -776,44 +754,22 @@ internal abstract class LayoutTable : ILayoutEngine
                     setsOffset = subtable + 6;
                 }
 
-                var setCount = U16(data, setsOffset);
-                var sets = new ContextRule[setCount][];
-                for (var i = 0; i < setCount; i++)
-                {
-                    var offset = U16(data, setsOffset + 2 + i * 2);
-                    if (offset == 0)
-                    {
-                        sets[i] = [];
-                        continue;
-                    }
-
-                    var set = subtable + offset;
-                    var count = U16(data, set);
-                    var rules = new List<ContextRule>(count);
-                    for (var r = 0; r < count; r++)
-                    {
-                        var rule = set + U16(data, set + 2 + r * 2);
-                        rules.Add(chaining ? ReadChainRule(data, rule) : ReadRule(data, rule));
-                    }
-
-                    sets[i] = [.. rules];
-                }
-
+                var sets = ReadRuleSets(reader, subtable, setsOffset, chaining);
                 return new ContextSubtable(
                     coverage,
                     sets,
-                    inputClassDef == 0 ? null : ReadClassDef(data, subtable + inputClassDef, glyphCount),
-                    backtrackClassDef == 0 ? null : ReadClassDef(data, subtable + backtrackClassDef, glyphCount),
-                    lookaheadClassDef == 0 ? null : ReadClassDef(data, subtable + lookaheadClassDef, glyphCount));
+                    inputClassDef == 0 ? null : reader.ClassDef(subtable + inputClassDef),
+                    backtrackClassDef == 0 ? null : reader.ClassDef(subtable + backtrackClassDef),
+                    lookaheadClassDef == 0 ? null : reader.ClassDef(subtable + lookaheadClassDef));
             }
 
             case 3 when chaining:
             {
                 // Backtrack, input and lookahead, each a count followed by that many coverage tables.
-                var backtrack = ReadCoverageList(data, subtable, subtable + 2, glyphCount, out var position);
-                var input = ReadCoverageList(data, subtable, position, glyphCount, out position);
-                var lookahead = ReadCoverageList(data, subtable, position, glyphCount, out position);
-                return new CoverageContextSubtable(backtrack, input, lookahead, ReadLookupRecords(data, position));
+                var backtrack = ReadCoverageList(reader, subtable, subtable + 2, out var position);
+                var input = ReadCoverageList(reader, subtable, position, out position);
+                var lookahead = ReadCoverageList(reader, subtable, position, out position);
+                return new CoverageContextSubtable(backtrack, input, lookahead, ReadLookupRecords(reader, position));
             }
 
             case 3:
@@ -823,9 +779,9 @@ internal abstract class LayoutTable : ILayoutEngine
                 var records = Math.Min((int)U16(data, subtable + 4), MaxSequenceLength);
                 var input = new int[glyphs][];
                 for (var i = 0; i < glyphs; i++)
-                    input[i] = ReadCoverage(data, subtable + U16(data, subtable + 6 + i * 2), glyphCount);
+                    input[i] = reader.Coverage(subtable + U16(data, subtable + 6 + i * 2));
 
-                return new CoverageContextSubtable([], input, [], ReadLookupRecords(data, subtable + 6 + glyphs * 2, records));
+                return new CoverageContextSubtable([], input, [], ReadLookupRecords(reader, subtable + 6 + glyphs * 2, records));
             }
 
             default:
@@ -833,58 +789,105 @@ internal abstract class LayoutTable : ILayoutEngine
         }
     }
 
-    private static int[][] ReadCoverageList(byte[] data, int subtable, int offset, int glyphCount, out int next)
+    /// <summary>
+    /// The rule sets of formats 1 and 2: a count, then an offset per set, each set a count of rules and an
+    /// offset per rule. Every rule counts against what the table may take, as a few bytes of offsets can
+    /// point at the same rules again and again.
+    /// </summary>
+    private static ContextRule[][] ReadRuleSets(LayoutReader reader, int subtable, int offsets, bool chaining)
     {
+        var data = reader.Data;
+        var setCount = U16(data, offsets);
+        reader.Charge(setCount, 8);
+
+        var sets = new ContextRule[setCount][];
+        for (var i = 0; i < setCount; i++)
+        {
+            var offset = U16(data, offsets + 2 + i * 2);
+            if (offset == 0)
+            {
+                sets[i] = [];
+                continue;
+            }
+
+            var set = subtable + offset;
+            var count = U16(data, set);
+            reader.Charge(count, 32);
+
+            var rules = new ContextRule[count];
+            for (var r = 0; r < count; r++)
+            {
+                var rule = set + U16(data, set + 2 + r * 2);
+                rules[r] = chaining ? ReadChainRule(reader, rule) : ReadRule(reader, rule);
+            }
+
+            sets[i] = rules;
+        }
+
+        return sets;
+    }
+
+    private static int[][] ReadCoverageList(LayoutReader reader, int subtable, int offset, out int next)
+    {
+        var data = reader.Data;
         var count = Math.Min((int)U16(data, offset), MaxSequenceLength);
         var coverages = new int[count][];
         for (var i = 0; i < count; i++)
-            coverages[i] = ReadCoverage(data, subtable + U16(data, offset + 2 + i * 2), glyphCount);
+            coverages[i] = reader.Coverage(subtable + U16(data, offset + 2 + i * 2));
 
         next = offset + 2 + count * 2;
         return coverages;
     }
 
-    private static ContextRule ReadRule(byte[] data, int rule)
+    private static ContextRule ReadRule(LayoutReader reader, int rule)
     {
+        var data = reader.Data;
         var glyphCount = Math.Min((int)U16(data, rule), MaxSequenceLength);
         var input = new ushort[Math.Max(glyphCount - 1, 0)];
+        reader.Charge(input.Length, 2);
         for (var i = 0; i < input.Length; i++)
             input[i] = U16(data, rule + 4 + i * 2);
 
-        return new ContextRule([], input, [], ReadLookupRecords(data, rule + 4 + input.Length * 2, U16(data, rule + 2)));
+        return new ContextRule([], input, [], ReadLookupRecords(reader, rule + 4 + input.Length * 2, U16(data, rule + 2)));
     }
 
-    private static ContextRule ReadChainRule(byte[] data, int rule)
+    private static ContextRule ReadChainRule(LayoutReader reader, int rule)
     {
+        var data = reader.Data;
         var offset = rule;
         var backtrackCount = Math.Min((int)U16(data, offset), MaxSequenceLength);
         var backtrack = new ushort[backtrackCount];
+        reader.Charge(backtrackCount, 2);
         for (var i = 0; i < backtrackCount; i++)
             backtrack[i] = U16(data, offset + 2 + i * 2);
 
         offset += 2 + backtrackCount * 2;
         var inputCount = Math.Min((int)U16(data, offset), MaxSequenceLength);
         var input = new ushort[Math.Max(inputCount - 1, 0)];
+        reader.Charge(input.Length, 2);
         for (var i = 0; i < input.Length; i++)
             input[i] = U16(data, offset + 2 + i * 2);
 
         offset += 2 + input.Length * 2;
         var lookaheadCount = Math.Min((int)U16(data, offset), MaxSequenceLength);
         var lookahead = new ushort[lookaheadCount];
+        reader.Charge(lookaheadCount, 2);
         for (var i = 0; i < lookaheadCount; i++)
             lookahead[i] = U16(data, offset + 2 + i * 2);
 
         offset += 2 + lookaheadCount * 2;
-        return new ContextRule(backtrack, input, lookahead, ReadLookupRecords(data, offset));
+        return new ContextRule(backtrack, input, lookahead, ReadLookupRecords(reader, offset));
     }
 
     /// <summary>Reads a count followed by that many lookup records.</summary>
-    private static LookupRecord[] ReadLookupRecords(byte[] data, int offset) =>
-        ReadLookupRecords(data, offset + 2, Math.Min((int)U16(data, offset), MaxSequenceLength));
+    private static LookupRecord[] ReadLookupRecords(LayoutReader reader, int offset) =>
+        ReadLookupRecords(reader, offset + 2, Math.Min((int)U16(reader.Data, offset), MaxSequenceLength));
 
-    private static LookupRecord[] ReadLookupRecords(byte[] data, int offset, int count)
+    private static LookupRecord[] ReadLookupRecords(LayoutReader reader, int offset, int count)
     {
+        var data = reader.Data;
         count = Math.Min(count, MaxSequenceLength);
+        reader.Charge(count, 4);
         var records = new LookupRecord[count];
         for (var i = 0; i < count; i++)
             records[i] = new LookupRecord(U16(data, offset + i * 4), U16(data, offset + 2 + i * 4));
@@ -922,10 +925,7 @@ internal abstract class LayoutTable : ILayoutEngine
             foreach (var rule in sets[index])
             {
                 if (Matches(owner, buffer, position, flags, markSet, rule, out var positions))
-                {
-                    Run(owner, buffer, positions, rule.Records);
-                    return positions.Count;
-                }
+                    return Run(owner, buffer, positions, rule.Records);
             }
 
             return 0;
@@ -1007,13 +1007,68 @@ internal abstract class LayoutTable : ILayoutEngine
         private static bool Same(ushort glyph, ushort expected, ushort[]? classes) =>
             classes == null ? glyph == expected : (glyph < classes.Length ? classes[glyph] : 0) == expected;
 
-        internal static void Run(ILayoutEngine owner, ShapingBuffer buffer, List<int> positions, LookupRecord[] records)
+        /// <summary>
+        /// Runs the lookups a matched rule names, each at the position it gives, and returns how many
+        /// positions the caller moves on by. A lookup that merges glyphs into a ligature or splits one into
+        /// several moves everything after it, so the positions still to come are adjusted the way HarfBuzz
+        /// does it: a glyph a lookup added takes a position of its own, one it removed gives its position up.
+        /// </summary>
+        internal static int Run(ILayoutEngine owner, ShapingBuffer buffer, List<int> positions, LookupRecord[] records)
         {
+            var count = positions.Count;
+            var end = positions[^1] + 1;
+            var originalEnd = end;
+
             foreach (var record in records)
             {
-                if (record.Position < positions.Count)
-                    owner.ApplyNested(buffer, positions[record.Position], record.Lookup);
+                var index = record.Position;
+                if (index >= positions.Count)
+                    continue;
+
+                // An earlier lookup may have merged away the glyph this one was to run on.
+                var at = positions[index];
+                if (at >= buffer.Length)
+                    continue;
+
+                var before = buffer.Length;
+                owner.ApplyNested(buffer, at, record.Lookup);
+                var delta = buffer.Length - before;
+                if (delta == 0)
+                    continue;
+
+                // What the rule spans cannot shrink back past the glyph the lookup ran on.
+                end += delta;
+                if (end < at)
+                {
+                    delta += at - end;
+                    end = at;
+                }
+
+                var next = index + 1;
+                if (delta > 0)
+                {
+                    // The glyphs a lookup added follow the one it ran on, each at a position of its own;
+                    // a rule is never longer than the longest sequence a lookup may name.
+                    if (delta + positions.Count > MaxSequenceLength)
+                        break;
+
+                    for (var k = 0; k < delta; k++)
+                        positions.Insert(next + k, at + 1 + k);
+
+                    next += delta;
+                }
+                else
+                {
+                    // The glyphs a lookup took away were the ones right after it in the sequence.
+                    delta = Math.Max(delta, next - positions.Count);
+                    positions.RemoveRange(next, -delta);
+                }
+
+                for (var k = next; k < positions.Count; k++)
+                    positions[k] += delta;
             }
+
+            return Math.Max(count + end - originalEnd, 1);
         }
     }
 
@@ -1069,8 +1124,185 @@ internal abstract class LayoutTable : ILayoutEngine
                     return 0;
             }
 
-            ContextSubtable.Run(owner, buffer, positions, records);
-            return positions.Count;
+            return ContextSubtable.Run(owner, buffer, positions, records);
         }
+    }
+}
+
+/// <summary>
+/// Reads the parts of one layout table that its subtables share. Fonts point many subtables at the same
+/// coverage and class tables, so each one is read once and handed out again. And since a few crafted
+/// bytes can stand for a great many entries — offsets may point at the same data over and over — what
+/// reading the table allocates is counted, and a table that would take more than any real font needs is
+/// refused with an <see cref="InvalidDataException"/>; the font is then drawn without it.
+/// </summary>
+internal sealed class LayoutReader(byte[] data, int glyphCount)
+{
+    // The largest fonts, with 65,535 glyphs and hundreds of subtables, take a few tens of megabytes; this
+    // leaves room for them while keeping a crafted table from exhausting memory.
+    private const long MaxBytes = 128L << 20;
+
+    private readonly Dictionary<int, int[]> _coverages = [];
+    private readonly Dictionary<int, ushort[]> _classDefs = [];
+    private readonly Dictionary<(int Offset, int Type), LayoutSubtable?> _subtables = [];
+    private long _spent;
+
+    public byte[] Data => data;
+
+    public int GlyphCount => glyphCount;
+
+    /// <summary>Counts <paramref name="count"/> entries of <paramref name="size"/> bytes against the budget.</summary>
+    public void Charge(long count, int size)
+    {
+        _spent += count * size;
+        if (_spent > MaxBytes)
+            throw new InvalidDataException("The font has a larger layout table than Papira supports.");
+    }
+
+    /// <summary>
+    /// A subtable, read once however many lookups list it. Subtables do not change once read, so the
+    /// lookups can share them.
+    /// </summary>
+    public LayoutSubtable? Subtable(int offset, int type, Func<LayoutReader, int, int, LayoutSubtable?> read)
+    {
+        if (_subtables.TryGetValue((offset, type), out var cached))
+            return cached;
+
+        var subtable = read(this, offset, type);
+        _subtables[(offset, type)] = subtable;
+        return subtable;
+    }
+
+    /// <summary>
+    /// The coverage index of every glyph, or -1 for a glyph the table does not list. The array ends with
+    /// the last glyph that is listed; whoever reads it treats a glyph beyond its end as not covered.
+    /// </summary>
+    public int[] Coverage(int offset)
+    {
+        if (_coverages.TryGetValue(offset, out var cached))
+            return cached;
+
+        var format = TrueTypeFont.U16(data, offset);
+        var count = TrueTypeFont.U16(data, offset + 2);
+        int[] indices;
+
+        if (format == 1)
+        {
+            var length = 0;
+            for (var i = 0; i < count; i++)
+            {
+                var glyph = TrueTypeFont.U16(data, offset + 4 + i * 2);
+                if (glyph < glyphCount)
+                    length = Math.Max(length, glyph + 1);
+            }
+
+            Charge(length + count, sizeof(int));
+            indices = NewCoverage(length);
+            for (var i = 0; i < count; i++)
+            {
+                var glyph = TrueTypeFont.U16(data, offset + 4 + i * 2);
+                if (glyph < glyphCount)
+                    indices[glyph] = i;
+            }
+        }
+        else if (format == 2)
+        {
+            // Ranges may overlap, and each is walked glyph by glyph, so the walk counts as well.
+            var length = 0;
+            long work = 0;
+            for (var r = 0; r < count; r++)
+            {
+                var record = offset + 4 + r * 6;
+                int start = TrueTypeFont.U16(data, record), end = Math.Min((int)TrueTypeFont.U16(data, record + 2), glyphCount - 1);
+                if (start <= end)
+                {
+                    length = Math.Max(length, end + 1);
+                    work += end - start + 1;
+                }
+            }
+
+            Charge(length + work, sizeof(int));
+            indices = NewCoverage(length);
+            for (var r = 0; r < count; r++)
+            {
+                var record = offset + 4 + r * 6;
+                int start = TrueTypeFont.U16(data, record), end = TrueTypeFont.U16(data, record + 2), startIndex = TrueTypeFont.U16(data, record + 4);
+                for (var glyph = start; glyph <= end && glyph < glyphCount; glyph++)
+                    indices[glyph] = startIndex + glyph - start;
+            }
+        }
+        else
+        {
+            indices = [];
+        }
+
+        _coverages[offset] = indices;
+        return indices;
+    }
+
+    private static int[] NewCoverage(int length)
+    {
+        var indices = new int[length];
+        Array.Fill(indices, -1);
+        return indices;
+    }
+
+    /// <summary>
+    /// The class of every glyph, zero for a glyph the table does not list. The array ends with the last
+    /// glyph that is listed; whoever reads it gives a glyph beyond its end class zero.
+    /// </summary>
+    public ushort[] ClassDef(int offset)
+    {
+        if (_classDefs.TryGetValue(offset, out var cached))
+            return cached;
+
+        var format = TrueTypeFont.U16(data, offset);
+        ushort[] classes;
+
+        if (format == 1)
+        {
+            var start = TrueTypeFont.U16(data, offset + 2);
+            var count = TrueTypeFont.U16(data, offset + 4);
+            var length = Math.Max(Math.Min(start + count, glyphCount), 0);
+            Charge(length, sizeof(ushort));
+
+            classes = new ushort[length];
+            for (var i = 0; i < count && start + i < glyphCount; i++)
+                classes[start + i] = TrueTypeFont.U16(data, offset + 6 + i * 2);
+        }
+        else if (format == 2)
+        {
+            var count = TrueTypeFont.U16(data, offset + 2);
+            var length = 0;
+            long work = 0;
+            for (var r = 0; r < count; r++)
+            {
+                var record = offset + 4 + r * 6;
+                int start = TrueTypeFont.U16(data, record), end = Math.Min((int)TrueTypeFont.U16(data, record + 2), glyphCount - 1);
+                if (start <= end)
+                {
+                    length = Math.Max(length, end + 1);
+                    work += end - start + 1;
+                }
+            }
+
+            Charge(length + work, sizeof(ushort));
+            classes = new ushort[length];
+            for (var r = 0; r < count; r++)
+            {
+                var record = offset + 4 + r * 6;
+                int start = TrueTypeFont.U16(data, record), end = TrueTypeFont.U16(data, record + 2);
+                var value = TrueTypeFont.U16(data, record + 4);
+                for (var glyph = start; glyph <= end && glyph < glyphCount; glyph++)
+                    classes[glyph] = value;
+            }
+        }
+        else
+        {
+            classes = [];
+        }
+
+        _classDefs[offset] = classes;
+        return classes;
     }
 }

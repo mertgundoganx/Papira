@@ -24,6 +24,12 @@ internal sealed class StyleSheet
 
     private readonly List<Rule> _rules = [];
 
+    /// <summary>
+    /// The rules weakest first, in the order their declarations are applied: by specificity, then by where
+    /// they were written. It is sorted once, the first time it is needed, rather than for every element.
+    /// </summary>
+    private Rule[]? _sorted;
+
     public bool IsEmpty => _rules.Count == 0;
 
     /// <summary>
@@ -47,13 +53,24 @@ internal sealed class StyleSheet
             if (close < 0)
                 break;
 
-            var selectors = text[index..open];
+            // @import, @charset and @namespace end at a semicolon and have no block; what follows them is
+            // a rule of its own, which must not be mistaken for theirs. They are all stepped over here, in
+            // one pass, so that a long run of them costs no more than reading it.
+            var start = index;
+            while (text.AsSpan(start, open - start).TrimStart() is [ '@', .. ] &&
+                text.IndexOf(';', start, open - start) is var semicolon and >= 0)
+            {
+                start = semicolon + 1;
+            }
+
+            var selectors = text[start..open];
 
             // An at-rule brings a block of its own. @media says when the rules inside it apply, and is
             // read where they apply to a printed page of this width; the rest — @font-face, @keyframes,
             // @supports — brings nothing a page needs, so the whole of it is stepped over. The block is
-            // found by counting its brackets: the first closing one may belong to a rule inside it.
-            if (selectors.Contains('@', StringComparison.Ordinal))
+            // found by counting its brackets: the first closing one may belong to a rule inside it. Only
+            // a rule that starts with "@" is one; a selector may well hold one inside an attribute value.
+            if (selectors.AsSpan().TrimStart() is [ '@', .. ])
             {
                 var end = BlockEnd(text, open);
                 if (depth < MaxNesting && Applies(selectors))
@@ -68,10 +85,16 @@ internal sealed class StyleSheet
             {
                 foreach (var selector in selectors.Split(','))
                 {
+                    // Every selector of a list becomes a rule of its own, so the limit is minded here too:
+                    // one block with a list of a million selectors would otherwise slip past it.
+                    if (_rules.Count >= MaxRules)
+                        break;
+
                     if (!TryParseSelector(selector.Trim(), out var rule))
                         continue;
 
                     _rules.Add(rule with { Declarations = declarations, Order = _rules.Count });
+                    _sorted = null;
                     HasPseudoElements |= rule.Pseudo != null;
                 }
             }
@@ -95,8 +118,12 @@ internal sealed class StyleSheet
         if (_rules.Count == 0 || path.Count == 0)
             return;
 
-        foreach (var rule in _rules.Where(r => r.Pseudo == pseudo && r.Matches(path)).OrderBy(r => r.Specificity).ThenBy(r => r.Order))
+        var sorted = _sorted ??= [.. _rules.OrderBy(r => r.Specificity).ThenBy(r => r.Order)];
+        foreach (var rule in sorted)
         {
+            if (rule.Pseudo != pseudo || !rule.Matches(path))
+                continue;
+
             foreach (var declaration in rule.Declarations)
                 into[declaration.Key] = declaration.Value;
         }
@@ -503,25 +530,57 @@ internal sealed class StyleSheet
         /// Matches the last element of the path, then walks the selector and the ancestors leftwards.
         /// A descendant combinator may skip ancestors, so it tries each one in turn.
         /// </summary>
-        public bool Matches(IReadOnlyList<StyleTarget> path) => MatchFrom(Parts.Length - 1, path.Count - 1, path);
-
-        private bool MatchFrom(int part, int element, IReadOnlyList<StyleTarget> path)
+        public bool Matches(IReadOnlyList<StyleTarget> path)
         {
-            if (element < 0 || !Parts[part].Matches(path[element]))
+            var last = path.Count - 1;
+            if (last < 0 || !Parts[^1].Matches(path[last]))
                 return false;
 
+            if (Parts.Length == 1)
+                return true;
+
+            // Trying every ancestor at every descendant combinator takes exponential time on a selector
+            // such as ".none * * * * * *" that fails deep inside a deep document. Whether a part of the
+            // selector matches from an element on depends on nothing else, so each pair that failed
+            // once is written down and not tried again, which keeps the work to parts times ancestors
+            // squared.
+            var cells = Parts.Length * path.Count;
+            Span<bool> failed = cells <= 1024 ? stackalloc bool[cells] : new bool[cells];
+            failed.Clear();
+            return MatchRest(Parts.Length - 1, last, path, failed);
+        }
+
+        /// <summary>Whether the parts left of <paramref name="part"/> match the ancestors of the element it matched.</summary>
+        private bool MatchRest(int part, int element, IReadOnlyList<StyleTarget> path, Span<bool> failed)
+        {
             if (part == 0)
                 return true;
 
             if (DirectChild[part])
-                return MatchFrom(part - 1, element - 1, path);
+                return MatchFrom(part - 1, element - 1, path, failed);
 
             for (var ancestor = element - 1; ancestor >= 0; ancestor--)
             {
-                if (MatchFrom(part - 1, ancestor, path))
+                if (MatchFrom(part - 1, ancestor, path, failed))
                     return true;
             }
 
+            return false;
+        }
+
+        private bool MatchFrom(int part, int element, IReadOnlyList<StyleTarget> path, Span<bool> failed)
+        {
+            if (element < 0)
+                return false;
+
+            var cell = (part * path.Count) + element;
+            if (failed[cell])
+                return false;
+
+            if (Parts[part].Matches(path[element]) && MatchRest(part, element, path, failed))
+                return true;
+
+            failed[cell] = true;
             return false;
         }
     }

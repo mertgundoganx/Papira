@@ -178,7 +178,16 @@ internal sealed class TextElement : Element
     private bool _hasDynamic;
 
     // Line breaking results for the text starting at _linesStart.
-    private readonly List<Line> _lines = [];
+    private List<Line> _lines = [];
+
+    /// <summary>
+    /// The lines broken at the width asked for before the last one. A row measures an item that is as wide
+    /// as its content at the width the row has and then at the width the item took, over and over; with
+    /// only one width kept, every measure broke the whole paragraph again.
+    /// </summary>
+    private List<Line> _otherLines = [];
+    private float _otherWidth = -1;
+    private int _otherStart = -1;
     /// <summary>
     /// Whether the space the text ends with is drawn. A space at the end of a line is normally dropped,
     /// so that it neither widens the line nor pushes centred text off centre; where a box follows the
@@ -203,6 +212,7 @@ internal sealed class TextElement : Element
         _shapedForStyle = context.DefaultStyle;
         _shapedForPage = page;
         _linesWidth = -1;
+        _otherWidth = -1;
 
         var paragraphStyle = ParagraphStyle.InheritFrom(context.DefaultStyle);
         _styles.Clear();
@@ -656,6 +666,13 @@ internal sealed class TextElement : Element
 
     private void EnsureLines(float maxWidth)
     {
+        if (_linesStart == _resumeAt && Math.Abs(_linesWidth - maxWidth) < Size.Epsilon)
+            return;
+
+        // The lines of the width before are kept, and are what is asked for when the width goes back to it.
+        (_lines, _otherLines) = (_otherLines, _lines);
+        (_linesWidth, _otherWidth) = (_otherWidth, _linesWidth);
+        (_linesStart, _otherStart) = (_otherStart, _linesStart);
         if (_linesStart == _resumeAt && Math.Abs(_linesWidth - maxWidth) < Size.Epsilon)
             return;
 
