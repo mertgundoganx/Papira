@@ -36,8 +36,10 @@ public sealed class HtmlOptions
     internal Color? TextColor { get; private set; }
 
     /// <summary>
-    /// The folder the <c>src</c> of a picture is resolved against. Without it, only pictures given
-    /// as a data URI or registered with <see cref="Resource(string, Image)"/> can be drawn.
+    /// The folder the <c>src</c> of a picture and the <c>href</c> of a style sheet are resolved against.
+    /// Only a path relative to it is read, and only a file inside it: an absolute path, a <c>file:</c>
+    /// address or a path that climbs out of the folder names nothing. Without it, no file is read, and
+    /// only pictures given as a data URI or registered with <see cref="Resource(string, Image)"/> can be drawn.
     /// </summary>
     public HtmlOptions BaseDirectory(string path)
     {
@@ -61,7 +63,7 @@ public sealed class HtmlOptions
     /// <param name="allowPrivateNetworks">Whether addresses inside the machine's own network may be fetched.</param>
     public HtmlOptions AllowRemoteImages(TimeSpan? timeout = null, int maximumBytes = 16 * 1024 * 1024, bool allowPrivateNetworks = false)
     {
-        Fetcher(timeout, maximumBytes, allowPrivateNetworks).Images = true;
+        Fetcher().Images = Policy(timeout, maximumBytes, allowPrivateNetworks);
         return this;
     }
 
@@ -75,7 +77,7 @@ public sealed class HtmlOptions
     /// <param name="allowPrivateNetworks">Whether addresses inside the machine's own network may be fetched.</param>
     public HtmlOptions AllowRemoteStyleSheets(TimeSpan? timeout = null, int maximumBytes = 4 * 1024 * 1024, bool allowPrivateNetworks = false)
     {
-        Fetcher(timeout, maximumBytes, allowPrivateNetworks).Styles = true;
+        Fetcher().Styles = Policy(timeout, maximumBytes, allowPrivateNetworks);
         return this;
     }
 
@@ -91,18 +93,20 @@ public sealed class HtmlOptions
         return this;
     }
 
-    private Papira.Html.RemoteImages Fetcher(TimeSpan? timeout, int maximumBytes, bool allowPrivateNetworks)
+    /// <summary>
+    /// The one fetcher of the markup. Pictures and style sheets each keep the limits they were allowed
+    /// with: allowing one kind no longer sets the timeout, the size or the networks of the other.
+    /// </summary>
+    private Papira.Html.RemoteImages Fetcher() => Remote ??= new Papira.Html.RemoteImages();
+
+    private static Papira.Html.RemotePolicy Policy(TimeSpan? timeout, int maximumBytes, bool allowPrivateNetworks)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBytes);
         var wait = timeout ?? TimeSpan.FromSeconds(10);
         if (wait <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(timeout), "The timeout must be positive.");
 
-        return Remote = new Papira.Html.RemoteImages(wait, maximumBytes, allowPrivateNetworks)
-        {
-            Images = Remote?.Images ?? false,
-            Styles = Remote?.Styles ?? false,
-        };
+        return new Papira.Html.RemotePolicy(wait, maximumBytes, allowPrivateNetworks);
     }
 
     /// <summary>
@@ -200,13 +204,13 @@ public sealed class HtmlOptions
 
             if (Papira.Html.RemoteImages.IsRemote(href))
             {
-                return Remote is { Styles: true } remote && remote.Get(href) is { } fetched
+                return Remote?.GetStyle(href) is { } fetched
                     ? System.Text.Encoding.UTF8.GetString(fetched).TrimStart('\uFEFF')
                     : null;
             }
 
-            return Path(href) is { } path && new FileInfo(path) is { Exists: true, Length: <= MaximumStyleSheet }
-                ? File.ReadAllText(path)
+            return Path(href) is { } path && ReadFile(path, MaximumStyleSheet) is { } file
+                ? System.Text.Encoding.UTF8.GetString(file).TrimStart('\uFEFF')
                 : null;
         });
     }
@@ -232,11 +236,11 @@ public sealed class HtmlOptions
             if (TryDataUri(source, out var mediaType, out var data))
                 return mediaType.Contains("svg", StringComparison.OrdinalIgnoreCase) ? SvgImage.FromBytes(data) : null;
 
-            if (Remote is { Images: true } remote && Papira.Html.RemoteImages.IsRemote(source))
-                return remote.Get(source) is { } fetched && LooksLikeSvg(fetched) ? SvgImage.FromBytes(fetched) : null;
+            if (Papira.Html.RemoteImages.IsRemote(source))
+                return Remote?.GetImage(source) is { } fetched && LooksLikeSvg(fetched) ? SvgImage.FromBytes(fetched) : null;
 
-            return Path(source) is { } path && path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase)
-                ? SvgImage.FromFile(path)
+            return Path(source) is { } path && path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase) && ReadFile(path, MaximumPicture) is { } file
+                ? SvgImage.FromBytes(file)
                 : null;
         });
     }
@@ -267,14 +271,25 @@ public sealed class HtmlOptions
 
         return Read<Image>(() =>
         {
-            if (TryDataUri(source, out _, out var data))
-                return Image.FromBytes(data);
+            var image = Open(source);
 
-            if (Remote is { Images: true } remote && Papira.Html.RemoteImages.IsRemote(source))
-                return remote.Get(source) is { } fetched ? Image.FromBytes(fetched) : null;
-
-            return Path(source) is { } path ? Image.FromFile(path) : null;
+            // Only the header of a picture is read when it is opened; its pixels are decoded later, while
+            // the document is written, where damage could no longer leave the picture out. They are decoded
+            // here instead, so that a picture that is damaged past its header is left out like any other.
+            _ = image?.Encoded;
+            return image;
         });
+    }
+
+    private Image? Open(string source)
+    {
+        if (TryDataUri(source, out _, out var data))
+            return Image.FromBytes(data);
+
+        if (Papira.Html.RemoteImages.IsRemote(source))
+            return Remote?.GetImage(source) is { } fetched ? Image.FromBytes(fetched) : null;
+
+        return Path(source) is { } path && ReadFile(path, MaximumPicture) is { } file ? Image.FromBytes(file) : null;
     }
 
     /// <summary>
@@ -300,23 +315,50 @@ public sealed class HtmlOptions
         return start.StartsWith("<svg", StringComparison.OrdinalIgnoreCase) || start.StartsWith("<?xml", StringComparison.Ordinal);
     }
 
-    /// <summary>The file a source names, or null when it does not name one Papira can read.</summary>
+    /// <summary>The largest picture read from a file, which is as large as one fetched over the network may be.</summary>
+    private const int MaximumPicture = 64 * 1024 * 1024;
+
+    /// <summary>
+    /// The file a source names inside <see cref="BaseDirectory"/>, or null when it does not name one there.
+    /// </summary>
+    /// <remarks>
+    /// The markup is often a template filled with data, and the data may come from anyone, so a source is
+    /// only ever a path relative to the folder the application named: one that names a scheme (file:, a
+    /// drive), starts at a root or at another machine (which on Windows would hand that machine the
+    /// credentials of the process), or climbs out of the folder with "..", names nothing. Without a folder,
+    /// no file is read at all.
+    /// </remarks>
     private string? Path(string source)
     {
-        if (source.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-            source.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-            source.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        if (Directory == null || source.Length == 0 || source.Contains(':', StringComparison.Ordinal) ||
+            System.IO.Path.IsPathRooted(source))
         {
             return null;
         }
 
-        if (source.StartsWith("file://", StringComparison.OrdinalIgnoreCase) && Uri.TryCreate(source, UriKind.Absolute, out var uri))
-            return uri.LocalPath;
+        var root = System.IO.Path.GetFullPath(Directory);
+        if (!System.IO.Path.EndsInDirectorySeparator(root))
+            root += System.IO.Path.DirectorySeparatorChar;
 
-        if (System.IO.Path.IsPathRooted(source))
-            return source;
+        var full = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, source));
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return full.StartsWith(root, comparison) ? full : null;
+    }
 
-        return Directory == null ? null : System.IO.Path.Combine(Directory, source);
+    /// <summary>
+    /// The bytes of a file no larger than <paramref name="maximum"/>, or null. A device or a pipe states no
+    /// length, and reading one never ends or never begins, so a file that states none is not opened.
+    /// </summary>
+    private static byte[]? ReadFile(string path, long maximum)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists || info.Length <= 0 || info.Length > maximum)
+            return null;
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
+        var data = new byte[info.Length];
+        stream.ReadExactly(data);
+        return data;
     }
 
     private static bool TryDataUri(string source, out string mediaType, out byte[] data)

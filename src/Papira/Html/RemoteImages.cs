@@ -1,33 +1,60 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 
 namespace Papira.Html;
 
+/// <summary>What one kind of resource may be fetched under: how long it may take and how large it may be.</summary>
+internal sealed record RemotePolicy(TimeSpan Timeout, int MaximumBytes, bool AllowPrivateNetworks);
+
 /// <summary>
-/// Fetches the pictures a document points at over the network. Everything a document needs is fetched at
-/// once, before it is laid out, so that a page of pictures costs one round of waiting rather than one per
-/// picture; a picture that cannot be fetched is left out and the document is still written.
+/// Fetches the pictures and style sheets a document points at over the network. Everything a document needs
+/// is fetched at once, before it is laid out, so that a page of pictures costs one round of waiting rather
+/// than one per picture; a resource that cannot be fetched is left out and the document is still written.
 /// </summary>
-internal sealed class RemoteImages(TimeSpan timeout, int maximumBytes, bool allowPrivateNetworks)
+internal sealed class RemoteImages
 {
-    /// <summary>What the document is allowed to fetch: pictures, style sheets, or both.</summary>
-    public bool Images { get; set; }
+    /// <summary>How pictures may be fetched, or null where they may not be.</summary>
+    public RemotePolicy? Images { get; set; }
 
-    public bool Styles { get; set; }
+    /// <summary>How style sheets may be fetched, or null where they may not be.</summary>
+    public RemotePolicy? Styles { get; set; }
 
-    private static readonly HttpClient Client = Create();
+    /// <summary>How many redirections are followed before an address is given up on, as a browser gives up.</summary>
+    private const int MaxRedirects = 5;
 
-    private readonly Dictionary<string, byte[]?> _fetched = new(StringComparer.Ordinal);
+    /// <summary>How many requests of one document are under way at once.</summary>
+    private const int MaxConcurrentRequests = 8;
 
-    private static HttpClient Create()
+    /// <summary>
+    /// How much one document may fetch in all. Each resource is held to its own limit; this holds the
+    /// document as a whole, which could otherwise point at a hundred thousand of them.
+    /// </summary>
+    private const long MaxTotalBytes = 256L * 1024 * 1024;
+
+    /// <summary>
+    /// Connections to addresses of the machine and its own network are refused as they are made, so that a
+    /// name that resolved to a public address when it was checked cannot resolve to a private one when it is
+    /// connected to.
+    /// </summary>
+    private static readonly HttpClient PublicOnly = Create(publicOnly: true);
+
+    private static readonly HttpClient Anywhere = Create(publicOnly: false);
+
+    private readonly Dictionary<string, byte[]?> _images = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, byte[]?> _styles = new(StringComparer.Ordinal);
+    private long _totalBytes;
+
+    private static HttpClient Create(bool publicOnly)
     {
-        // The timeout is set per request, so that one picture waiting does not hold up the rest.
-        var client = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 5 })
-        {
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
+        // Redirections are followed here rather than by the handler, so that every address on the way is
+        // checked, and the timeout is set per request, so that one resource waiting does not hold up the rest.
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
+        if (publicOnly)
+            handler.ConnectCallback = ConnectToPublicAddress;
 
-        client.DefaultRequestHeaders.Add("User-Agent", "Papira");
+        var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("Papira", null));
         return client;
     }
 
@@ -36,57 +63,113 @@ internal sealed class RemoteImages(TimeSpan timeout, int maximumBytes, bool allo
         source.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
         source.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>What was fetched for an address, or null where nothing could be.</summary>
-    public byte[]? Get(string source) => _fetched.GetValueOrDefault(source);
+    /// <summary>The picture fetched for an address, or null where none could be.</summary>
+    public byte[]? GetImage(string source) => _images.GetValueOrDefault(source);
 
-    /// <summary>Fetches everything that has not been fetched yet, all of it at the same time.</summary>
-    public void Fetch(IEnumerable<string> sources)
+    /// <summary>The style sheet fetched for an address, or null where none could be.</summary>
+    public byte[]? GetStyle(string source) => _styles.GetValueOrDefault(source);
+
+    /// <summary>
+    /// Fetches the pictures and style sheets that may be fetched and have not been yet, all at the same
+    /// time. A kind that may not be fetched is not asked for at all.
+    /// </summary>
+    public void Fetch(IEnumerable<string> images, IEnumerable<string> styles)
     {
-        var wanted = sources.Where(source => IsRemote(source) && !_fetched.ContainsKey(source)).Distinct(StringComparer.Ordinal).ToList();
-        if (wanted.Count == 0)
+        var work = new List<(string Source, RemotePolicy Policy, Dictionary<string, byte[]?> Into)>();
+        if (Images is { } imagePolicy)
+            work.AddRange(Wanted(images, _images).Select(source => (source, imagePolicy, _images)));
+        if (Styles is { } stylePolicy)
+            work.AddRange(Wanted(styles, _styles).Select(source => (source, stylePolicy, _styles)));
+        if (work.Count == 0)
             return;
 
-        var results = Task.WhenAll(wanted.Select(FetchOne)).GetAwaiter().GetResult();
-        for (var i = 0; i < wanted.Count; i++)
-            _fetched[wanted[i]] = results[i];
+        // The document is laid out on the thread that asked for it, so the fetch is waited for here. The
+        // requests themselves do not need that thread, and run on the thread pool with no context to return to.
+        using var gate = new SemaphoreSlim(MaxConcurrentRequests);
+        var results = Task.Run(() => Task.WhenAll(work.Select(item => FetchLimited(item.Source, item.Policy, gate)))).GetAwaiter().GetResult();
+        for (var i = 0; i < work.Count; i++)
+            work[i].Into[work[i].Source] = results[i];
     }
 
-    private async Task<byte[]?> FetchOne(string source)
+    private static IEnumerable<string> Wanted(IEnumerable<string> sources, Dictionary<string, byte[]?> fetched) =>
+        sources.Where(source => IsRemote(source) && !fetched.ContainsKey(source)).Distinct(StringComparer.Ordinal);
+
+    private async Task<byte[]?> FetchLimited(string source, RemotePolicy policy, SemaphoreSlim gate)
+    {
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            return await FetchOne(source, policy).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<byte[]?> FetchOne(string source, RemotePolicy policy)
     {
         try
         {
-            if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) || !await Allowed(uri).ConfigureAwait(false))
+            if (!Uri.TryCreate(source, UriKind.Absolute, out var uri))
                 return null;
 
-            using var cancellation = new CancellationTokenSource(timeout);
-            using var response = await Client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellation.Token).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > maximumBytes)
-                return null;
+            using var cancellation = new CancellationTokenSource(policy.Timeout);
+            var client = policy.AllowPrivateNetworks ? Anywhere : PublicOnly;
 
-            using var stream = await response.Content.ReadAsStreamAsync(cancellation.Token).ConfigureAwait(false);
-            using var buffer = new MemoryStream();
-            var chunk = new byte[64 * 1024];
-
-            while (true)
+            for (var redirects = 0; ; redirects++)
             {
-                var read = await stream.ReadAsync(chunk, cancellation.Token).ConfigureAwait(false);
-                if (read == 0)
-                    break;
-
-                // A server that keeps sending is cut off rather than allowed to fill the machine's memory.
-                if (buffer.Length + read > maximumBytes)
+                if (!await Allowed(uri, policy, cancellation.Token).ConfigureAwait(false))
                     return null;
 
-                buffer.Write(chunk, 0, read);
-            }
+                using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellation.Token).ConfigureAwait(false);
+                if (IsRedirect(response.StatusCode))
+                {
+                    if (redirects >= MaxRedirects || response.Headers.Location is not { } location)
+                        return null;
 
-            return buffer.Length > 0 ? buffer.ToArray() : null;
+                    uri = location.IsAbsoluteUri ? location : new Uri(uri, location);
+                    continue;
+                }
+
+                if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > policy.MaximumBytes)
+                    return null;
+
+                return await ReadBody(response, policy.MaximumBytes, cancellation.Token).ConfigureAwait(false);
+            }
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or OperationCanceledException or IOException or SocketException or UriFormatException)
         {
-            // A picture that cannot be fetched is left out; the document is written without it.
+            // A resource that cannot be fetched is left out; the document is written without it.
             return null;
         }
+    }
+
+    private static bool IsRedirect(HttpStatusCode status) =>
+        status is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect;
+
+    private async Task<byte[]?> ReadBody(HttpResponseMessage response, int maximumBytes, CancellationToken cancellation)
+    {
+        using var stream = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[64 * 1024];
+
+        while (true)
+        {
+            var read = await stream.ReadAsync(chunk, cancellation).ConfigureAwait(false);
+            if (read == 0)
+                break;
+
+            // A server that keeps sending is cut off rather than allowed to fill the machine's memory, and so
+            // is a document that points at more than it may fetch in all.
+            if (buffer.Length + read > maximumBytes || Interlocked.Add(ref _totalBytes, read) > MaxTotalBytes)
+                return null;
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        return buffer.Length > 0 ? buffer.ToArray() : null;
     }
 
     /// <summary>
@@ -94,32 +177,68 @@ internal sealed class RemoteImages(TimeSpan timeout, int maximumBytes, bool allo
     /// the machine and its own network: a document from elsewhere must not be able to read what only this
     /// machine can reach, such as the address a cloud gives its own settings on.
     /// </summary>
-    private async Task<bool> Allowed(Uri uri)
+    private static async Task<bool> Allowed(Uri uri, RemotePolicy policy, CancellationToken cancellation)
     {
         if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
             return false;
 
-        if (allowPrivateNetworks)
+        if (policy.AllowPrivateNetworks)
             return true;
 
         try
         {
-            using var cancellation = new CancellationTokenSource(timeout);
-            var addresses = IPAddress.TryParse(uri.IdnHost, out var literal)
-                ? [literal]
-                : await Dns.GetHostAddressesAsync(uri.IdnHost, cancellation.Token).ConfigureAwait(false);
-
-            return addresses.Length > 0 && Array.TrueForAll(addresses, address => !IsPrivate(address));
+            var addresses = await Resolve(uri.IdnHost, cancellation).ConfigureAwait(false);
+            return addresses.Length > 0 && !Array.Exists(addresses, IsPrivate);
         }
-        catch (Exception exception) when (exception is SocketException or ArgumentException or OperationCanceledException)
+        catch (Exception exception) when (exception is SocketException or ArgumentException)
         {
             return false;
         }
     }
 
-    private static bool IsPrivate(IPAddress address)
+    private static async Task<IPAddress[]> Resolve(string host, CancellationToken cancellation) =>
+        IPAddress.TryParse(host, out var literal)
+            ? [literal]
+            : await Dns.GetHostAddressesAsync(host, cancellation).ConfigureAwait(false);
+
+    /// <summary>
+    /// Opens a connection to the host the handler asks for, unless the name now leads to the machine or its
+    /// own network. A proxy the application set up is connected to as it is: the address asked of it was
+    /// checked before the request was sent.
+    /// </summary>
+    private static async ValueTask<Stream> ConnectToPublicAddress(SocketsHttpConnectionContext context, CancellationToken cancellation)
     {
-        if (IPAddress.IsLoopback(address) || address.IsIPv6LinkLocal || address.IsIPv6SiteLocal)
+        var endpoint = context.DnsEndPoint;
+        var addresses = await Resolve(endpoint.Host, cancellation).ConfigureAwait(false);
+        if (!ThroughProxy(context) && (addresses.Length == 0 || Array.Exists(addresses, IsPrivate)))
+            throw new HttpRequestException($"Papira does not fetch from {endpoint.Host}, which is on this machine or its own network.");
+
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            await socket.ConnectAsync(addresses, endpoint.Port, cancellation).ConfigureAwait(false);
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    private static bool ThroughProxy(SocketsHttpConnectionContext context)
+    {
+        if (context.InitialRequestMessage.RequestUri is not { } uri || HttpClient.DefaultProxy.IsBypassed(uri))
+            return false;
+
+        return HttpClient.DefaultProxy.GetProxy(uri) is { } proxy &&
+               string.Equals(proxy.IdnHost, context.DnsEndPoint.Host, StringComparison.OrdinalIgnoreCase) &&
+               proxy.Port == context.DnsEndPoint.Port;
+    }
+
+    internal static bool IsPrivate(IPAddress address)
+    {
+        if (IPAddress.IsLoopback(address) || address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6Multicast)
             return true;
 
         if (address.AddressFamily == AddressFamily.InterNetworkV6)
@@ -127,17 +246,30 @@ internal sealed class RemoteImages(TimeSpan timeout, int maximumBytes, bool allo
             if (address.IsIPv4MappedToIPv6)
                 return IsPrivate(address.MapToIPv4());
 
-            var first = address.GetAddressBytes()[0];
-            return address.Equals(IPAddress.IPv6Any) || (first & 0xFE) == 0xFC;
+            var bytes = address.GetAddressBytes();
+
+            // An IPv4 address carried inside an IPv6 one reaches the IPv4 address: the deprecated compatible
+            // form (::a.b.c.d), NAT64 (64:ff9b::/96) and 6to4 (2002::/16).
+            if (bytes.AsSpan(0, 12).IndexOfAnyExcept((byte)0) < 0)
+                return IsPrivate(new IPAddress(bytes.AsSpan(12, 4)));
+            if (bytes.AsSpan(0, 12).SequenceEqual((ReadOnlySpan<byte>)[0x00, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0]))
+                return IsPrivate(new IPAddress(bytes.AsSpan(12, 4)));
+            if (bytes[0] == 0x20 && bytes[1] == 0x02)
+                return IsPrivate(new IPAddress(bytes.AsSpan(2, 4)));
+
+            return (bytes[0] & 0xFE) == 0xFC; // unique local
         }
 
-        var bytes = address.GetAddressBytes();
-        return bytes[0] switch
+        var v4 = address.GetAddressBytes();
+        return v4[0] switch
         {
             0 or 10 or 127 => true,
-            169 => bytes[1] == 254,
-            172 => bytes[1] >= 16 && bytes[1] <= 31,
-            192 => bytes[1] == 168,
+            100 => v4[1] >= 64 && v4[1] <= 127,         // shared address space of carrier-grade NAT
+            169 => v4[1] == 254,                         // link-local, where clouds keep their settings
+            172 => v4[1] >= 16 && v4[1] <= 31,
+            192 => v4[1] == 168 || (v4[1] == 0 && v4[2] == 0),
+            198 => v4[1] is 18 or 19,                    // benchmarking networks
+            >= 224 => true,                              // multicast and reserved
             _ => false,
         };
     }

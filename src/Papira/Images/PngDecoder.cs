@@ -193,11 +193,17 @@ internal static class PngDecoder
 
         var colorChannels = info.ColorType switch { 4 => 1, 6 => 3, 2 => 3, _ => 1 };
         var pixelCount = width * height;
-        var color = new byte[pixelCount * colorChannels];
+        var colorLength = pixelCount * colorChannels;
+
+        // The colour is kept in the array of samples rather than copied out of it, which spares a large
+        // picture one more copy of itself.
+        var color = samples;
         byte[]? alpha = null;
 
         if (info.ColorType is 4 or 6)
         {
+            // The colour is packed towards the front in place: each pixel is written no further on than it
+            // was read from, so nothing is overwritten before it has been read.
             alpha = new byte[pixelCount];
             for (int p = 0, s = 0, c = 0; p < pixelCount; p++, s += channels)
             {
@@ -208,8 +214,6 @@ internal static class PngDecoder
         }
         else
         {
-            Buffer.BlockCopy(samples, 0, color, 0, color.Length);
-
             if (info.Transparency is { } trns)
             {
                 alpha = new byte[pixelCount];
@@ -240,13 +244,13 @@ internal static class PngDecoder
         byte[] colorData;
         if (alpha != null)
         {
-            var colorTask = Task.Run(() => PdfWriter.Deflate(color, level));
+            var colorTask = Task.Run(() => PdfWriter.Deflate(color.AsSpan(0, colorLength), level));
             softMask = PdfWriter.Deflate(alpha, level);
             colorData = colorTask.GetAwaiter().GetResult();
         }
         else
         {
-            colorData = PdfWriter.Deflate(color, level);
+            colorData = PdfWriter.Deflate(color.AsSpan(0, colorLength), level);
         }
 
         return new EncodedImage
@@ -286,7 +290,7 @@ internal static class PngDecoder
                 expected += ((passWidth * bitsPerPixel + 7) / 8 + 1) * passHeight;
         }
 
-        var raw = Inflate(info.Idat, checked((int)expected));
+        var raw = Inflate(info.Idat, expected);
         var output = new byte[checked(width * height * channels)];
         var position = 0;
 
@@ -374,16 +378,30 @@ internal static class PngDecoder
         }
     }
 
+    /// <summary>The most deflate can expand its input: a little over 1032 to 1, for one long run.</summary>
+    private const long MaxDeflateRatio = 1032;
+
     /// <summary>Inflates at most <paramref name="expectedLength"/> bytes; extra data is ignored, so crafted streams cannot exhaust memory.</summary>
-    private static byte[] Inflate(byte[] data, int expectedLength)
+    private static byte[] Inflate(byte[] data, long expectedLength)
     {
+        // A header can claim any size, but the compressed data cannot hold more than this, so a picture that
+        // claims more is turned away before anything is allocated for it.
+        if (expectedLength > data.Length * MaxDeflateRatio + 1024)
+            throw new InvalidDataException("Invalid PNG: the image data is too short for the size the header gives.");
+
         using var input = new MemoryStream(data);
         using var zlib = new ZLibStream(input, CompressionMode.Decompress);
-        var output = new byte[expectedLength];
+
+        // The buffer starts at a size typical compression reaches and doubles as the data proves to be
+        // there, so a damaged stream that stops early never costs the whole claimed size.
+        var output = new byte[(int)Math.Min(expectedLength, data.Length * 16L + 65536)];
         var total = 0;
         while (total < expectedLength)
         {
-            var read = zlib.Read(output, total, expectedLength - total);
+            if (total == output.Length)
+                Array.Resize(ref output, (int)Math.Min(expectedLength, output.Length * 2L));
+
+            var read = zlib.Read(output, total, output.Length - total);
             if (read == 0)
                 throw new InvalidDataException("Invalid PNG: image data is truncated.");
             total += read;

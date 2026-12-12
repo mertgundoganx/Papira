@@ -19,29 +19,57 @@ public sealed class Image
 
     private Image(byte[] data)
     {
-        if (JpegDecoder.IsJpeg(data))
+        try
         {
-            var info = JpegDecoder.ReadInfo(data);
-            (Width, Height) = (info.Width, info.Height);
-            _encoded = new Lazy<EncodedImage>(() => JpegDecoder.Encode(data, info));
+            if (JpegDecoder.IsJpeg(data))
+            {
+                var info = JpegDecoder.ReadInfo(data);
+                (Width, Height) = (info.Width, info.Height);
+                _encoded = new Lazy<EncodedImage>(() => Guard(() => JpegDecoder.Encode(data, info)));
+            }
+            else if (PngDecoder.IsPng(data))
+            {
+                var png = PngDecoder.ReadInfo(data);
+                (Width, Height) = (png.Width, png.Height);
+                _encoded = new Lazy<EncodedImage>(() => Guard(() => PngDecoder.Encode(png, CompressionLevel.Optimal)));
+            }
+            else if (WebpDecoder.IsWebp(data))
+            {
+                var webp = WebpDecoder.ReadInfo(data);
+                (Width, Height) = (webp.Width, webp.Height);
+                _encoded = new Lazy<EncodedImage>(() => Guard(() => WebpDecoder.Encode(webp, CompressionLevel.Optimal)));
+            }
+            else
+            {
+                throw new NotSupportedException("Unsupported image format. Papira supports JPEG, PNG and WebP.");
+            }
         }
-        else if (PngDecoder.IsPng(data))
+        catch (Exception e) when (IsDamage(e))
         {
-            var png = PngDecoder.ReadInfo(data);
-            (Width, Height) = (png.Width, png.Height);
-            _encoded = new Lazy<EncodedImage>(() => PngDecoder.Encode(png, CompressionLevel.Optimal));
-        }
-        else if (WebpDecoder.IsWebp(data))
-        {
-            var webp = WebpDecoder.ReadInfo(data);
-            (Width, Height) = (webp.Width, webp.Height);
-            _encoded = new Lazy<EncodedImage>(() => WebpDecoder.Encode(webp, CompressionLevel.Optimal));
-        }
-        else
-        {
-            throw new NotSupportedException("Unsupported image format. Papira supports JPEG, PNG and WebP.");
+            throw Damaged(e);
         }
     }
+
+    /// <summary>
+    /// Runs a decoder so that a slip it did not foresee in damaged data, such as an index out of range,
+    /// still surfaces as <see cref="InvalidDataException"/> like every other malformed picture.
+    /// </summary>
+    private static EncodedImage Guard(Func<EncodedImage> decode)
+    {
+        try
+        {
+            return decode();
+        }
+        catch (Exception e) when (IsDamage(e))
+        {
+            throw Damaged(e);
+        }
+    }
+
+    private static bool IsDamage(Exception e) =>
+        e is IndexOutOfRangeException or ArgumentException or OverflowException;
+
+    private static InvalidDataException Damaged(Exception inner) => new("The image data is damaged.", inner);
 
     /// <summary>Width in pixels.</summary>
     public int Width { get; }

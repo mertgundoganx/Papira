@@ -436,28 +436,39 @@ internal sealed partial class HtmlComposer
     /// as much as the content needs. A percentage is read as a share, which comes to the same thing where
     /// the percentages of a grid add up to the whole of it.
     /// </summary>
-    private static List<(TrackKind Kind, float Value)> Tracks(string? template, float fontSize)
+    private static List<(TrackKind Kind, float Value)> Tracks(string? template, float fontSize, bool repeated = false)
     {
+        // However the template is written, a grid has no more columns than this.
+        const int maxTracks = 1000;
+
         var tracks = new List<(TrackKind, float)>();
         if (string.IsNullOrWhiteSpace(template))
             return [(TrackKind.Relative, 1)];
 
         foreach (var piece in Pieces(template))
         {
+            if (tracks.Count >= maxTracks)
+                break;
+
             var text = piece.Trim();
             if (text.Length == 0)
                 continue;
 
             if (text.StartsWith("repeat(", StringComparison.OrdinalIgnoreCase))
             {
+                // CSS does not allow a repeat() inside another one, and allowing it would let each level
+                // multiply the count of the one around it until the columns no longer fit in memory.
+                if (repeated)
+                    continue;
+
                 var inner = text[7..].TrimEnd(')');
                 var comma = inner.IndexOf(',', StringComparison.Ordinal);
                 if (comma < 0 || !int.TryParse(inner[..comma].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var times))
                     continue;
 
-                var repeated = Tracks(inner[(comma + 1)..], fontSize);
-                for (var i = 0; i < Math.Clamp(times, 1, 64); i++)
-                    tracks.AddRange(repeated);
+                var copy = Tracks(inner[(comma + 1)..], fontSize, repeated: true);
+                for (var i = 0; i < Math.Clamp(times, 1, 64) && tracks.Count < maxTracks; i++)
+                    tracks.AddRange(copy.Take(maxTracks - tracks.Count));
 
                 continue;
             }

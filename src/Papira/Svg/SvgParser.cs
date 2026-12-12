@@ -33,11 +33,32 @@ internal sealed class SvgParser
     private const int MaxReferenceDepth = 8;
     private const int MaxStops = 256;
 
+    /// <summary>
+    /// How many elements may be visited in all. An element that draws nothing — an unknown tag, a shape
+    /// with no paint — never counts towards <see cref="MaxNodes"/>, yet &lt;use&gt; can still ask for it
+    /// thousands of times over, so the work itself is bounded as well as what it produces.
+    /// </summary>
+    private const int MaxVisits = 1_000_000;
+
     private readonly Dictionary<string, SvgXmlElement> _byId = new(StringComparer.Ordinal);
     private readonly StyleSheet _styles = new();
     private float _viewportWidth;
     private float _viewportHeight;
     private int _nodes;
+    private int _visits;
+
+    /// <summary>
+    /// The elements being drawn right now, from the outermost inwards, whichever way they were reached:
+    /// through the tree, a &lt;use&gt;, a mask or a pattern. Meeting one of them again means a reference
+    /// leads back to where it came from, which SVG calls an error, so that branch draws nothing.
+    /// </summary>
+    private readonly HashSet<SvgXmlElement> _open = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// What the style sheet and the style attribute give each element. It depends on nothing but the
+    /// element, so an element that &lt;use&gt; draws many times over is matched against the rules once.
+    /// </summary>
+    private readonly Dictionary<SvgXmlElement, Dictionary<string, string>?> _declarations = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
     /// Reads a drawing. <paramref name="elementId"/> takes only the element of that name and what it
@@ -182,7 +203,7 @@ internal sealed class SvgParser
 
         // The <svg> element itself can carry presentation attributes that its children inherit.
         var group = new SvgGroupNode();
-        var style = ResolveStyle(root, Declarations(root), SvgStyle.Initial);
+        var style = ResolveStyle(root, Declarations(root), SvgStyle.Initial, 0, 0);
         if (elementId != null)
         {
             if (_byId.TryGetValue(elementId, out var element))
@@ -208,16 +229,37 @@ internal sealed class SvgParser
         };
     }
 
+    /// <summary>True once the limits are reached, after which nothing more is drawn.</summary>
+    private bool Exhausted => _nodes >= MaxNodes || _visits >= MaxVisits;
+
     private void Append(SvgGroupNode parent, SvgXmlElement element, SvgStyle inherited, int depth, int references)
     {
-        if (depth > MaxDepth || _nodes >= MaxNodes)
+        if (depth > MaxDepth || Exhausted)
             return;
 
+        _visits++;
+
+        // An element that is already being drawn further out has been reached through a cycle of references.
+        if (!_open.Add(element))
+            return;
+
+        try
+        {
+            AppendElement(parent, element, inherited, depth, references);
+        }
+        finally
+        {
+            _open.Remove(element);
+        }
+    }
+
+    private void AppendElement(SvgGroupNode parent, SvgXmlElement element, SvgStyle inherited, int depth, int references)
+    {
         var declarations = Declarations(element);
         if (Value(element, declarations, "display")?.Trim() == "none")
             return;
 
-        var style = ResolveStyle(element, declarations, inherited);
+        var style = ResolveStyle(element, declarations, inherited, depth, references);
         var transform = SvgValues.Transform(element.Attribute("transform"));
         var clip = ResolveClip(element, declarations, out var clipEvenOdd);
         var opacity = SvgValues.Opacity(Value(element, declarations, "opacity"));
@@ -226,13 +268,18 @@ internal sealed class SvgParser
         switch (element.Name)
         {
             case "text":
-                AppendText(parent, element, style, declarations, transform, clip, clipEvenOdd, opacity, mask);
+                AppendText(parent, element, style, declarations, transform, clip, clipEvenOdd, opacity, mask, depth, references);
                 break;
 
             case "g" or "a":
                 var group = Group(transform, clip, clipEvenOdd, opacity, mask);
                 foreach (var child in element.Children)
+                {
+                    if (Exhausted)
+                        break;
+
                     Append(group, child, style, depth + 1, references);
+                }
 
                 Add(parent, group);
                 break;
@@ -303,7 +350,12 @@ internal sealed class SvgParser
             : viewport;
 
         foreach (var child in element.Children)
+        {
+            if (Exhausted)
+                break;
+
             Append(content, child, style, depth + 1, references);
+        }
 
         if (content != viewport)
             Add(viewport, content);
@@ -513,6 +565,16 @@ internal sealed class SvgParser
 
     private Dictionary<string, string>? Declarations(SvgXmlElement element)
     {
+        if (_declarations.TryGetValue(element, out var known))
+            return known;
+
+        var declarations = ReadDeclarations(element);
+        _declarations[element] = declarations;
+        return declarations;
+    }
+
+    private Dictionary<string, string>? ReadDeclarations(SvgXmlElement element)
+    {
         var inline = element.Attribute("style");
         if (_styles.IsEmpty && string.IsNullOrWhiteSpace(inline))
             return null;
@@ -541,7 +603,11 @@ internal sealed class SvgParser
         return value == null || value.Trim() == "inherit" ? null : value;
     }
 
-    private SvgStyle ResolveStyle(SvgXmlElement element, Dictionary<string, string>? declarations, SvgStyle inherited)
+    /// <summary>
+    /// The style of an element. <paramref name="depth"/> and <paramref name="references"/> say how deep the
+    /// element already is, so that a pattern it is painted with is built no deeper than the limits allow.
+    /// </summary>
+    private SvgStyle ResolveStyle(SvgXmlElement element, Dictionary<string, string>? declarations, SvgStyle inherited, int depth, int references)
     {
         var style = inherited;
 
@@ -550,10 +616,10 @@ internal sealed class SvgParser
             style = style with { CurrentColor = color };
 
         if (Value(element, declarations, "fill") is { } fill)
-            style = style with { Fill = ParsePaint(fill, style.CurrentColor) };
+            style = style with { Fill = ParsePaint(fill, style.CurrentColor, depth, references) };
 
         if (Value(element, declarations, "stroke") is { } stroke)
-            style = style with { Stroke = ParsePaint(stroke, style.CurrentColor) };
+            style = style with { Stroke = ParsePaint(stroke, style.CurrentColor, depth, references) };
 
         if (Value(element, declarations, "stroke-width") is { } strokeWidth)
             style = style with { StrokeWidth = MathF.Max(SvgValues.Length(strokeWidth, Diagonal, 1), 0) };
@@ -585,7 +651,7 @@ internal sealed class SvgParser
         return style;
     }
 
-    private SvgPaint ParsePaint(string text, Color currentColor)
+    private SvgPaint ParsePaint(string text, Color currentColor, int depth, int references)
     {
         text = text.Trim();
         if (text.Length == 0 || text is "none" or "transparent")
@@ -605,13 +671,13 @@ internal sealed class SvgParser
                 if (Gradient(target, 0) is { } gradient)
                     return SvgPaint.FromGradient(gradient);
 
-                if (Pattern(target) is { } pattern)
+                if (Pattern(target, depth, references) is { } pattern)
                     return SvgPaint.FromPattern(pattern);
             }
 
             // A paint server may be followed by a fallback color: fill="url(#missing) blue".
             var fallback = text[(close + 1)..].Trim();
-            return fallback.Length > 0 ? ParsePaint(fallback, currentColor) : SvgPaint.None;
+            return fallback.Length > 0 ? ParsePaint(fallback, currentColor, depth, references) : SvgPaint.None;
         }
 
         // Unknown keywords leave the shape unpainted.
@@ -633,11 +699,13 @@ internal sealed class SvgParser
         SvgPath? clip,
         bool clipEvenOdd,
         float opacity,
-        SvgMask? mask)
+        SvgMask? mask,
+        int depth,
+        int references)
     {
         var runs = new List<SvgTextRun>();
         var pending = default(TextPosition);
-        CollectRuns(element, style, declarations, TextProperties.Initial, runs, ref pending, 0);
+        CollectRuns(element, style, declarations, TextProperties.Initial, runs, ref pending, depth, references);
         if (runs.Count == 0)
             return;
 
@@ -676,10 +744,13 @@ internal sealed class SvgParser
         TextProperties inherited,
         List<SvgTextRun> runs,
         ref TextPosition pending,
-        int depth)
+        int depth,
+        int references)
     {
-        if (depth > MaxDepth || _nodes >= MaxNodes)
+        if (depth > MaxDepth || Exhausted)
             return;
+
+        _visits++;
 
         var properties = ReadTextProperties(element, declarations, inherited);
 
@@ -730,7 +801,7 @@ internal sealed class SvgParser
             if (Value(child, childDeclarations, "display")?.Trim() == "none")
                 continue;
 
-            CollectRuns(child, ResolveStyle(child, childDeclarations, style), childDeclarations, properties, runs, ref pending, depth + 1);
+            CollectRuns(child, ResolveStyle(child, childDeclarations, style, depth + 1, references), childDeclarations, properties, runs, ref pending, depth + 1, references);
         }
     }
 
@@ -853,10 +924,26 @@ internal sealed class SvgParser
         if (Reference(text) is not { } id || !_byId.TryGetValue(id, out var mask) || mask.Name != "mask")
             return null;
 
+        // A mask whose own content asks for it again is a cycle; the inner request is turned down.
+        if (!_open.Add(mask))
+            return null;
+
         var objectBoundingBox = mask.Attribute("maskUnits") != "userSpaceOnUse";
         var content = new SvgGroupNode();
-        foreach (var child in mask.Children)
-            Append(content, child, style, depth + 1, references + 1);
+        try
+        {
+            foreach (var child in mask.Children)
+            {
+                if (Exhausted)
+                    break;
+
+                Append(content, child, style, depth + 1, references + 1);
+            }
+        }
+        finally
+        {
+            _open.Remove(mask);
+        }
 
         if (content.Children.Count == 0)
             return null;
@@ -873,10 +960,19 @@ internal sealed class SvgParser
             : new SvgMask { Content = content, X = x, Y = y, Width = width, Height = height, ObjectBoundingBox = objectBoundingBox };
     }
 
-    /// <summary>A pattern, with the drawing that is repeated over and over to fill a shape.</summary>
-    private SvgPattern? Pattern(SvgXmlElement element)
+    /// <summary>
+    /// A pattern, with the drawing that is repeated over and over to fill a shape. A pattern is reached from the style of a shape, which may itself sit inside a pattern, so it carries
+    /// on from the depth and the count of references of that shape rather than starting afresh; a pattern
+    /// that is still being built when it is asked for again is a cycle and paints nothing. Every shape gets
+    /// a copy of its own rather than one shared with the others: a shared copy would be drawn once for each
+    /// shape without counting towards the limits, and patterns inside patterns would then multiply freely.
+    /// </summary>
+    private SvgPattern? Pattern(SvgXmlElement element, int depth, int references)
     {
-        if (element.Name != "pattern" || _nodes >= MaxNodes)
+        if (element.Name != "pattern" || Exhausted || depth >= MaxDepth || references >= MaxReferenceDepth)
+            return null;
+
+        if (_open.Contains(element))
             return null;
 
         // The attributes and the content may come from another pattern through href.
@@ -902,9 +998,29 @@ internal sealed class SvgParser
         if (source == null)
             return null;
 
+        // The pattern that was asked for and the one whose content is drawn are both kept open, so that
+        // the content cannot reach either of them again, however the chain of href links runs.
+        if (_open.Contains(source))
+            return null;
+
+        _open.Add(element);
+        _open.Add(source);
         var content = new SvgGroupNode();
-        foreach (var child in source.Children)
-            Append(content, child, SvgStyle.Initial, 1, 1);
+        try
+        {
+            foreach (var child in source.Children)
+            {
+                if (Exhausted)
+                    break;
+
+                Append(content, child, SvgStyle.Initial, depth + 1, references + 1);
+            }
+        }
+        finally
+        {
+            _open.Remove(element);
+            _open.Remove(source);
+        }
 
         if (content.Children.Count == 0)
             return null;

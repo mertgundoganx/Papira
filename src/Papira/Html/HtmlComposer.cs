@@ -40,7 +40,7 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
 
         // Everything the document points at is fetched at once, before any of it is read.
         if (options.Remote is { } remote)
-            remote.Fetch([.. Sources(root), .. Links(root)]);
+            remote.Fetch(Sources(root), Links(root));
 
         CollectStyles(root);
 
@@ -1113,12 +1113,20 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
     }
 
     private static int ColumnsOf(HtmlNode row) =>
-        row.Children.Where(IsCell).Sum(cell => Math.Max(1, Number(cell.Attribute("colspan"))));
+        row.Children.Where(IsCell).Sum(cell => Number(cell.Attribute("colspan"), MaxColumnSpan));
 
     private static bool IsCell(HtmlNode node) => node.Tag is "td" or "th";
 
-    private static int Number(string? text) =>
-        int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? Math.Max(1, value) : 1;
+    /// <summary>
+    /// A span a cell asks for, held within what HTML allows: 1000 columns and 65534 rows. A span of two
+    /// billion rows used to run the process out of memory, and one of two billion columns overflowed.
+    /// </summary>
+    private static int Number(string? text, int largest) =>
+        int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? Math.Clamp(value, 1, largest) : 1;
+
+    private const int MaxColumnSpan = 1000;
+
+    private const int MaxRowSpan = 65534;
 
     /// <summary>
     /// The columns of the table, taken from its &lt;col&gt; elements or from the widths of the first row.
@@ -1193,8 +1201,8 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
                 if (column >= columns)
                     break;
 
-                var columnSpan = Math.Min(Number(child.Attribute("colspan")), columns - column);
-                var rowSpan = Number(child.Attribute("rowspan"));
+                var columnSpan = Math.Min(Number(child.Attribute("colspan"), MaxColumnSpan), columns - column);
+                var rowSpan = Number(child.Attribute("rowspan"), MaxRowSpan);
                 Cell(cell().ColumnSpan(columnSpan).RowSpan(rowSpan), child, rowStyle, cellPadding, defaultBorder, background);
 
                 for (var c = column; c < column + columnSpan; c++)
@@ -1464,6 +1472,21 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
     private static float FontSize(string text, float parent, ref HtmlStyle style)
     {
         style.FontSizeSet = true;
+        var size = Named(text, parent);
+
+        // A negative size is not a size, and a browser ignores it. A size of nothing, which markup uses to
+        // hide the space between inline blocks, draws text too small to see rather than stopping the document.
+        if (!float.IsFinite(size) || size < 0)
+            return parent;
+
+        return Math.Max(size, MinimumFontSize);
+    }
+
+    /// <summary>The smallest size text is drawn at: small enough to take no room a reader could see.</summary>
+    private const float MinimumFontSize = 0.01f;
+
+    private static float Named(string text, float parent)
+    {
         return text.ToLowerInvariant() switch
         {
             "xx-small" => 9,

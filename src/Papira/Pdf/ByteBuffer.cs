@@ -85,6 +85,10 @@ internal sealed class ByteBuffer : IDisposable
         if (!double.IsFinite(value))
             value = 0;
 
+        // Far beyond any page, and well inside what the scaling below can hold: a value too large for it
+        // came out as "--9223372036854775.(", and the parenthesis opened a string that swallowed the page.
+        value = Math.Clamp(value, -1e9, 1e9);
+
         var scaled = (long)Math.Round(value * 1000d, MidpointRounding.AwayFromZero);
         if (scaled < 0)
         {
@@ -132,16 +136,21 @@ internal sealed class ByteBuffer : IDisposable
         return this;
     }
 
-    /// <summary>Writes a name object such as <c>/text#2Fxml</c>, escaping characters that names may not contain.</summary>
+    /// <summary>
+    /// Writes a name object such as <c>/text#2Fxml</c>: the name is UTF-8 and every byte a name may not hold
+    /// as it is is written as its code. A name cannot hold the null character at all, which is dropped.
+    /// </summary>
     public ByteBuffer Name(string value)
     {
         Byte((byte)'/');
-        foreach (var c in value)
+        foreach (var b in System.Text.Encoding.UTF8.GetBytes(value))
         {
-            if (c is > ' ' and < (char)127 and not ('#' or '/' or '%' or '(' or ')' or '<' or '>' or '[' or ']' or '{' or '}'))
-                Byte((byte)c);
+            if (b == 0)
+                continue;
+            if (b is > (byte)' ' and < 127 and not ((byte)'#' or (byte)'/' or (byte)'%' or (byte)'(' or (byte)')' or (byte)'<' or (byte)'>' or (byte)'[' or (byte)']' or (byte)'{' or (byte)'}'))
+                Byte(b);
             else
-                Byte((byte)'#').Hex8((byte)c);
+                Byte((byte)'#').Hex8(b);
         }
 
         return this;

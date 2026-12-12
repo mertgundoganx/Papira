@@ -19,10 +19,20 @@ internal sealed class RowElement : Element
 
     private float[] _widths = [];
 
+    /// <summary>
+    /// How each item that takes the width of its content measured while the widths were worked out. The
+    /// row reuses it rather than measuring the item again at the width it was just given, which is the
+    /// same measure: nested rows of such items cost twice as much with every level otherwise.
+    /// </summary>
+    private SpacePlan[] _autoPlans = [];
+
     private float[] ComputeWidths(Size available, LayoutContext context)
     {
         if (_widths.Length != Items.Count)
+        {
             _widths = new float[Items.Count];
+            _autoPlans = new SpacePlan[Items.Count];
+        }
 
         var fixedWidth = Spacing * Math.Max(0, Items.Count - 1);
         float relativeTotal = 0;
@@ -48,6 +58,7 @@ internal sealed class RowElement : Element
                 continue;
 
             var plan = Items[i].Measure(new Size(Math.Max(0, available.Width - fixedWidth), available.Height), context);
+            _autoPlans[i] = plan;
             _widths[i] = plan.HasContent ? plan.Width : 0;
             fixedWidth += _widths[i];
         }
@@ -71,7 +82,9 @@ internal sealed class RowElement : Element
         for (var i = 0; i < Items.Count; i++)
         {
             totalWidth += widths[i];
-            var plan = Items[i].Measure(new Size(widths[i], available.Height), context);
+            var plan = Items[i].Kind == RowItemKind.Auto
+                ? _autoPlans[i]
+                : Items[i].Measure(new Size(widths[i], available.Height), context);
             if (plan.IsWrap)
                 return SpacePlan.Wrap;
             if (plan.IsEmpty)

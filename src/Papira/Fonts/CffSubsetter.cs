@@ -21,8 +21,17 @@ internal static class CffSubsetter
         if (!font.TryTable("CFF ", out var offset, out var length))
             throw new InvalidDataException("The font has no CFF table.");
 
-        var reader = new CffReader(font.Data, offset, length);
-        return reader.Subset(glyphs, font.GlyphCount, name);
+        // The reader checks the offsets it follows, but a CFF table has many of them; whatever still
+        // slips through is reported as what it is, a malformed font, rather than as an internal error.
+        try
+        {
+            var reader = new CffReader(font.Data, offset, length);
+            return reader.Subset(glyphs, font.GlyphCount, name);
+        }
+        catch (Exception e) when (e is IndexOutOfRangeException or ArgumentOutOfRangeException or ArgumentException or OverflowException)
+        {
+            throw new InvalidDataException("Malformed CFF font data.", e);
+        }
     }
 
     /// <summary>Reads the parts of a CFF font Papira needs to build a subset of it.</summary>
@@ -177,18 +186,29 @@ internal static class CffSubsetter
                 var oldLocalBias = CffCharstrings.Bias(fonts[fd].Subrs.Count);
                 var newLocalBias = CffCharstrings.Bias(newLocals.Count);
 
-                byte[] Rewrite(ReadOnlySpan<byte> code, int stems) => CffCharstrings.Rewrite(
+                byte[]? Rewrite(ReadOnlySpan<byte> code, int stems) => CffCharstrings.Rewrite(
                     code, localMap, globalMap, oldLocalBias, oldGlobalBias, newLocalBias, newGlobalBias, usage, stems);
 
+                // A charstring that cannot be rewritten leaves every subroutine where it was.
                 for (var glyph = 0; glyph < charStrings.Length; glyph++)
                 {
                     if (keep[glyph] && select[glyph] == fd)
-                        newCharStrings[glyph] = Rewrite(charStrings[glyph], 0);
+                    {
+                        if (Rewrite(charStrings[glyph], 0) is not { } code)
+                            return;
+
+                        newCharStrings[glyph] = code;
+                    }
                 }
 
                 var rewritten = new List<ReadOnlyMemory<byte>>(newLocals.Count);
                 foreach (var index in newLocals)
-                    rewritten.Add(Rewrite(fonts[fd].Subrs[index].Span, usage.LocalEntryStems[index]));
+                {
+                    if (Rewrite(fonts[fd].Subrs[index].Span, usage.LocalEntryStems[index]) is not { } code)
+                        return;
+
+                    rewritten.Add(code);
+                }
 
                 newSubrs[fd] = rewritten;
 
@@ -197,7 +217,12 @@ internal static class CffSubsetter
                 {
                     var index = newGlobals[i];
                     if (usage.GlobalUsed[index] && rewrittenGlobals[i].IsEmpty)
-                        rewrittenGlobals[i] = Rewrite(globals[index].Span, usage.GlobalEntryStems[index]);
+                    {
+                        if (Rewrite(globals[index].Span, usage.GlobalEntryStems[index]) is not { } code)
+                            return;
+
+                        rewrittenGlobals[i] = code;
+                    }
                 }
             }
 
@@ -299,15 +324,23 @@ internal static class CffSubsetter
             if (!dict.TryGetValue(18, out var value) || value.Length < 2)
                 return new PrivateFont([], []);
 
-            var size = (int)value[0];
-            var offset = _start + (int)value[1];
-            if (size < 0 || offset < _start || offset + size > _end)
+            // The numbers are checked as they are written, before they become offsets, so that a huge one
+            // cannot wrap around into the table.
+            var size = value[0];
+            var offset = _start + value[1];
+            if (!(size >= 0 && offset >= _start && offset + size <= _end))
                 throw new InvalidDataException("The CFF font has a private dictionary outside the table.");
 
-            var privateDict = ReadDict(_data.AsSpan(offset, size));
-            var subrs = privateDict.TryGetValue(19, out var subrsOffset)
-                ? ReadIndex(offset + (int)subrsOffset[0]).Items()
-                : [];
+            var privateDict = ReadDict(_data.AsSpan((int)offset, (int)size));
+            List<ReadOnlyMemory<byte>> subrs = [];
+            if (privateDict.TryGetValue(19, out var subrsOffset) && subrsOffset.Length > 0)
+            {
+                var subrsStart = offset + subrsOffset[0];
+                if (!(subrsStart >= _start && subrsStart < _end))
+                    throw new InvalidDataException("The CFF font places its subroutines outside the table.");
+
+                subrs = ReadIndex((int)subrsStart).Items();
+            }
 
             privateDict.Remove(19);
             return new PrivateFont(privateDict, subrs);
@@ -335,12 +368,21 @@ internal static class CffSubsetter
             var format = _data[offset];
             if (format == 0)
             {
+                if (offset + 1L + glyphCount > _end)
+                    throw new InvalidDataException("The CFF font ends inside its FDSelect.");
+
                 for (var glyph = 0; glyph < glyphCount; glyph++)
                     select[glyph] = _data[offset + 1 + glyph];
             }
             else if (format == 3)
             {
+                if (offset + 3 > _end)
+                    throw new InvalidDataException("The CFF font ends inside its FDSelect.");
+
                 var ranges = BinaryPrimitives.ReadUInt16BigEndian(_data.AsSpan(offset + 1));
+                if (offset + 5L + ranges * 3 > _end)
+                    throw new InvalidDataException("The CFF font ends inside its FDSelect.");
+
                 var sentinel = BinaryPrimitives.ReadUInt16BigEndian(_data.AsSpan(offset + 3 + ranges * 3));
                 for (var i = 0; i < ranges; i++)
                 {
@@ -393,30 +435,36 @@ internal static class CffSubsetter
             if (!dict.TryGetValue(key, out var value) || value.Length == 0)
                 throw new InvalidDataException($"The CFF font has no {what}.");
 
-            var offset = (int)value[^1];
-            if (_start + offset < _start || _start + offset >= _end)
+            var offset = value[^1];
+            if (!(offset >= 0 && _start + offset < _end))
                 throw new InvalidDataException($"The CFF font places {what} outside the table.");
 
-            return offset;
+            return (int)offset;
         }
 
         // ---- Reading ------------------------------------------------------------------------------
 
         private CffIndex ReadIndex(int offset)
         {
-            if (offset + 2 > _end)
+            if (offset < _start || offset + 2 > _end)
                 throw new InvalidDataException("The CFF font ends inside an index.");
 
             var count = BinaryPrimitives.ReadUInt16BigEndian(_data.AsSpan(offset));
             if (count == 0)
                 return new CffIndex(_data, offset, offset + 2, [], 0);
 
+            if (offset + 3 > _end)
+                throw new InvalidDataException("The CFF font ends inside an index.");
+
             var offSize = _data[offset + 2];
             if (offSize is < 1 or > 4)
                 throw new InvalidDataException("The CFF font has an index with an invalid offset size.");
 
-            var offsets = new int[count + 1];
             var table = offset + 3;
+            if (table + (count + 1L) * offSize > _end)
+                throw new InvalidDataException("The CFF font ends inside an index.");
+
+            var offsets = new int[count + 1];
             for (var i = 0; i <= count; i++)
             {
                 var value = 0;
@@ -427,9 +475,10 @@ internal static class CffSubsetter
             }
 
             var data = table + (count + 1) * offSize - 1;
-            var end = data + offsets[count];
-            if (end > _end || offsets[count] < 0)
+            if (offsets[count] < 0 || (long)data + offsets[count] > _end)
                 throw new InvalidDataException("The CFF font has an index that runs past the table.");
+
+            var end = data + offsets[count];
 
             return new CffIndex(_data, offset, end, offsets, data);
         }
@@ -448,6 +497,9 @@ internal static class CffSubsetter
                     i++;
                     if (b == 12)
                     {
+                        if (i >= data.Length)
+                            throw new InvalidDataException("The CFF font has a dictionary that ends inside an operator.");
+
                         key = 1200 + data[i];
                         i++;
                     }
@@ -456,6 +508,11 @@ internal static class CffSubsetter
                     operands.Clear();
                     continue;
                 }
+
+                // Every number has its size in its first byte; one cut off by the end of the dictionary is not read.
+                var size = b switch { 28 => 3, 29 => 5, >= 247 and <= 254 => 2, _ => 1 };
+                if (i + size > data.Length)
+                    throw new InvalidDataException("The CFF font has a dictionary that ends inside a number.");
 
                 switch (b)
                 {
@@ -763,6 +820,10 @@ internal static class CffSubsetter
 
         public ReadOnlyMemory<byte> Memory(int index)
         {
+            // Offsets count from one, so an item can start no earlier than right after the offset array.
+            if (offsets[index] < 1)
+                return ReadOnlyMemory<byte>.Empty;
+
             var from = items + offsets[index];
             var to = items + offsets[index + 1];
             return to >= from && to <= end ? data.AsMemory(from, to - from) : ReadOnlyMemory<byte>.Empty;

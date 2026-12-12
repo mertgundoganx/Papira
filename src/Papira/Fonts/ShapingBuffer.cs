@@ -94,6 +94,19 @@ internal sealed class ShapingBuffer
     /// </summary>
     public bool StepOverJoiners { get; set; } = true;
 
+    /// <summary>
+    /// How many context rules are running inside one another at the moment. A rule may run any lookup of
+    /// its table, including the one it belongs to, so a font can make the lookups call each other without
+    /// end; the depth is kept here, with the run, because the tables are shared between threads.
+    /// </summary>
+    public int Nesting { get; set; }
+
+    /// <summary>
+    /// How many more lookups the context rules may still run before the rest of them are left out. Even
+    /// without a cycle, rules that each run many others multiply; this keeps the work of one pass bounded.
+    /// </summary>
+    public int NestedBudget { get; set; }
+
     public Span<ShapedGlyph> Glyphs => _glyphs.AsSpan(0, Length);
 
     public ref ShapedGlyph this[int index] => ref _glyphs[index];
@@ -228,6 +241,10 @@ internal sealed class ShapingBuffer
     /// <summary>Replaces one glyph with several, which all share its cluster.</summary>
     public void Expand(int index, ReadOnlySpan<ushort> glyphs)
     {
+        // A position past the end can only come from a rule that lost track of the buffer it changed.
+        if ((uint)index >= (uint)Length)
+            return;
+
         if (glyphs.Length == 0)
         {
             Remove(index, 1);

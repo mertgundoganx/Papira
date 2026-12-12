@@ -16,15 +16,18 @@ namespace Papira.Rendering;
 /// </summary>
 internal static class DocumentRenderer
 {
-    private sealed class PageOutput(PageSize size, ByteBuffer content, LinkArea[] links, FormField[] fields) : IDisposable
+    /// <summary>
+    /// A page laid out and waiting to be written. Its content is kept at the size it came to rather than in
+    /// the buffer it was drawn into, which goes back to the pool for the next page: a layout that runs to
+    /// the page limit used to hold sixteen kilobytes for every page of it.
+    /// </summary>
+    private sealed class PageOutput(PageSize size, byte[] content, LinkArea[] links, FormField[] fields)
     {
         public PageSize Size { get; } = size;
-        public ByteBuffer Content { get; } = content;
+        public byte[] Content { get; } = content;
         public LinkArea[] Links { get; } = links;
         public FormField[] Fields { get; } = fields;
         public byte[]? Compressed { get; set; }
-
-        public void Dispose() => Content.Dispose();
     }
 
     private sealed class FontOutput(FontUsage usage)
@@ -39,40 +42,48 @@ internal static class DocumentRenderer
 
     public static void Render(DocumentDescriptor document, DocumentMetadata metadata, DocumentSettings settings, IReadOnlyList<DocumentAttachment> attachments, Stream output)
     {
-        var pages = new List<PageOutput>();
-        try
+        // One clock reading for the whole file, so the dates of the metadata, the information dictionary
+        // and the signature agree to the second.
+        var now = DateTimeOffset.Now;
+        if (settings.Signature is { Certificate.HasPrivateKey: false })
         {
-            var context = Layout(document, settings, pages, totalPages: 0);
-
-            if (context.TotalPagesRequested)
-            {
-                // Second pass, now that the page count is known.
-                var total = pages.Count;
-                foreach (var page in pages)
-                    page.Dispose();
-                pages.Clear();
-                ResetAll(document);
-                context = Layout(document, settings, pages, total);
-            }
-
-            if (settings.Signature is { } signature)
-            {
-                // The signature covers the whole file, so it is written into a buffer, signed and copied.
-                using var file = new MemoryStream();
-                var placeholder = Emit(pages, context, metadata, settings, attachments, file);
-                SignatureWriter.Sign(file, placeholder!, signature, signature.Date ?? DateTimeOffset.Now);
-                file.Position = 0;
-                file.CopyTo(output);
-            }
-            else
-            {
-                Emit(pages, context, metadata, settings, attachments, output);
-            }
+            // Said before the document is laid out rather than once it has been written.
+            throw new InvalidOperationException(
+                "The certificate has no private key Papira can sign with. Load it with its key — a PKCS #12 (.pfx) file, say.");
         }
-        finally
+
+        if (metadata.CreationDate == null)
+            metadata = metadata with { CreationDate = now };
+
+        // The styles are worked out once for both passes, so that the text shaped on the first is not
+        // shaped again on the second for want of the very same style.
+        var documentStyle = document.Style.InheritFrom(TextStyle.BuiltIn);
+        var pageStyles = document.Pages.Select(page => page.Style.InheritFrom(documentStyle)).ToArray();
+
+        var pages = new List<PageOutput>();
+        var context = Layout(document, settings, pages, pageStyles, totalPages: 0);
+
+        if (context.TotalPagesRequested)
         {
-            foreach (var page in pages)
-                page.Dispose();
+            // Second pass, now that the page count is known.
+            var total = pages.Count;
+            pages.Clear();
+            ResetAll(document);
+            context = Layout(document, settings, pages, pageStyles, total);
+        }
+
+        if (settings.Signature is { } signature)
+        {
+            // The signature covers the whole file, so it is written into a buffer, signed and copied.
+            using var file = new MemoryStream();
+            var placeholder = Emit(pages, context, metadata, settings, attachments, file, now);
+            SignatureWriter.Sign(file, placeholder!, signature, signature.Date ?? now);
+            file.Position = 0;
+            file.CopyTo(output);
+        }
+        else
+        {
+            Emit(pages, context, metadata, settings, attachments, output, now);
         }
     }
 
@@ -88,7 +99,7 @@ internal static class DocumentRenderer
         }
     }
 
-    private static LayoutContext Layout(DocumentDescriptor document, DocumentSettings settings, List<PageOutput> pages, int totalPages)
+    private static LayoutContext Layout(DocumentDescriptor document, DocumentSettings settings, List<PageOutput> pages, TextStyle[] pageStyles, int totalPages)
     {
         var canvas = new Canvas(new DocumentResources()) { Tagging = settings.Tagged };
         var context = new LayoutContext(canvas)
@@ -96,16 +107,15 @@ internal static class DocumentRenderer
             TotalPages = totalPages,
             Structure = settings.Tagged ? new StructureTree() : null,
         };
-        var documentStyle = document.Style.InheritFrom(TextStyle.BuiltIn);
-
-        foreach (var page in document.Pages)
+        for (var index = 0; index < document.Pages.Count; index++)
         {
-            var pageStyle = page.Style.InheritFrom(documentStyle);
+            var page = document.Pages[index];
+            var pageStyle = pageStyles[index];
             var (width, height) = (page.PageSize.Width, page.PageSize.Height);
             context.Viewport = new Size(width, height);
             var contentWidth = width - page.LeftMargin - page.RightMargin;
             var contentHeight = height - page.TopMargin - page.BottomMargin;
-            if (contentWidth <= 0 || contentHeight <= 0)
+            if (!(contentWidth > 0 && contentHeight > 0 && float.IsFinite(contentWidth) && float.IsFinite(contentHeight)))
                 throw new DocumentLayoutException("Page margins leave no room for content.");
 
             while (true)
@@ -144,7 +154,7 @@ internal static class DocumentRenderer
                         $"Content does not fit on an empty page (available area {body.Width:0.#} x {body.Height:0.#} pt). ") +
                         "An element that cannot be split (image, ShowEntire, fixed Height, table row with such content) is larger than the page.");
 
-                var buffer = new ByteBuffer(16 * 1024);
+                using var buffer = new ByteBuffer(16 * 1024);
                 canvas.BeginPage(buffer, width, height);
                 context.PageLinks.Clear();
                 context.PageFormFields.Clear();
@@ -167,7 +177,7 @@ internal static class DocumentRenderer
 
                 canvas.EndPage();
                 context.RelaxKeepTogether = false;
-                pages.Add(new PageOutput(page.PageSize, buffer, [.. context.PageLinks], [.. context.PageFormFields]));
+                pages.Add(new PageOutput(page.PageSize, buffer.Span.ToArray(), [.. context.PageLinks], [.. context.PageFormFields]));
 
                 if (content.Kind != SpacePlanKind.Partial)
                     break;
@@ -194,7 +204,7 @@ internal static class DocumentRenderer
         context.Canvas.Translate(-x, -y);
     }
 
-    private static SignaturePlaceholder? Emit(List<PageOutput> pages, LayoutContext context, DocumentMetadata metadata, DocumentSettings settings, IReadOnlyList<DocumentAttachment> attachments, Stream output)
+    private static SignaturePlaceholder? Emit(List<PageOutput> pages, LayoutContext context, DocumentMetadata metadata, DocumentSettings settings, IReadOnlyList<DocumentAttachment> attachments, Stream output, DateTimeOffset now)
     {
         var resources = context.Canvas.Resources;
         var standard = settings.Standard;
@@ -206,7 +216,7 @@ internal static class DocumentRenderer
         if (standard != PdfStandard.None && settings.Encryption != null)
             throw new InvalidOperationException("PDF/A files cannot be encrypted; archive standards require readable content.");
 
-        var encryptor = settings.Encryption is { } encryption
+        using var encryptor = settings.Encryption is { } encryption
             ? new PdfEncryptor(encryption.UserPassword, encryption.OwnerPassword, PermissionBits(encryption.Permissions))
             : null;
 
@@ -237,7 +247,7 @@ internal static class DocumentRenderer
         if (level is { } compression)
         {
             foreach (var page in pages)
-                work.Add(() => page.Compressed = PdfWriter.Deflate(page.Content.Span, compression));
+                work.Add(() => page.Compressed = PdfWriter.Deflate(page.Content, compression));
         }
 
         if (settings.MaxDegreeOfParallelism > 1 && work.Count > 1)
@@ -312,7 +322,7 @@ internal static class DocumentRenderer
             if (page.Compressed != null)
                 writer.WriteStream(contentId, page.Compressed, null, flateEncoded: true);
             else
-                writer.WriteStream(contentId, page.Content.Span, null, flateEncoded: false);
+                writer.WriteStream(contentId, page.Content, null, flateEncoded: false);
 
             page.Compressed = null;
 
@@ -429,7 +439,7 @@ internal static class DocumentRenderer
             .Select(a => (a.FileName, Id: WriteAttachment(writer, a, level, metadata.CreationDate)))
             .ToList();
 
-        var date = metadata.CreationDate ?? DateTimeOffset.Now;
+        var date = metadata.CreationDate ?? now;
         var metadataId = 0;
         var outputIntentProfileId = 0;
         if (standard != PdfStandard.None || settings.Tagged)
@@ -450,7 +460,7 @@ internal static class DocumentRenderer
                 b => b.Ascii("/N 3"), level != null);
         }
 
-        var signedAt = settings.Signature?.Date ?? DateTimeOffset.Now;
+        var signedAt = settings.Signature?.Date ?? now;
         var placeholder = settings.Signature is { } signatureSettings
             ? SignatureWriter.Write(writer, signatureId, signatureSettings, signedAt)
             : null;
@@ -485,7 +495,12 @@ internal static class DocumentRenderer
         }
 
         if (!string.IsNullOrEmpty(metadata.Language))
-            o.Ascii("/Lang").AsciiString(metadata.Language);
+        {
+            // Through the writer, which encrypts the strings of a protected document.
+            o.Ascii("/Lang");
+            writer.AsciiString(metadata.Language);
+        }
+
         if (metadataId != 0)
             o.Ascii("/Metadata ").Int(metadataId).Ascii(" 0 R");
 
@@ -503,7 +518,10 @@ internal static class DocumentRenderer
         {
             o.Ascii("/Names<</EmbeddedFiles<</Names[");
             foreach (var (name, id) in files)
-                o.TextString(name).Space().Int(id).Ascii(" 0 R ");
+            {
+                writer.TextString(name);
+                o.Space().Int(id).Ascii(" 0 R ");
+            }
             o.Ascii("]>>>>/AF[");
             foreach (var (_, id) in files)
                 o.Int(id).Ascii(" 0 R ");

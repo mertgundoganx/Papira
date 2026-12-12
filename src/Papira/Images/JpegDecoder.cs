@@ -38,7 +38,8 @@ internal static class JpegDecoder
             var length = (data[position + 2] << 8) | data[position + 3];
 
             // APP14 "Adobe" segment: CMYK JPEGs written by Adobe apps store inverted values.
-            if (marker == 0xEE && length >= 12 && data.AsSpan(position + 4, 5).SequenceEqual("Adobe"u8))
+            // The segment may claim more than the file holds, so the five bytes are checked to be there.
+            if (marker == 0xEE && length >= 12 && position + 9 <= data.Length && data.AsSpan(position + 4, 5).SequenceEqual("Adobe"u8))
                 adobe = true;
 
             var isStartOfFrame = marker is >= 0xC0 and <= 0xCF and not (0xC4 or 0xC8 or 0xCC);

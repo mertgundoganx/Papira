@@ -6,8 +6,9 @@ Security fixes are released only for the latest published version.
 
 | Version | Supported |
 |---------|-----------|
-| 1.1.x   | Yes       |
-| < 1.1   | No        |
+| 1.x (the latest release) | Yes |
+| Any earlier 1.x release  | No — update to the latest; 1.x keeps the public API compatible |
+| < 1.0   | No        |
 
 ## Reporting a vulnerability
 
@@ -27,7 +28,8 @@ You can expect an acknowledgement within 7 days. Once the issue is confirmed, a 
 
 Papira runs inside your process and parses the fonts and images you give it. Areas where security matters most:
 
-- **Parsing untrusted input.** The TrueType parser and the PNG/JPEG decoders process binary data that may come from users.
+- **Parsing untrusted input.** The font parsers (TrueType, CFF, OpenType layout and colour tables), the PNG, JPEG and WebP decoders, and the HTML, CSS and SVG parsers process data that may come from users.
+- **Markup from templates.** HTML is often a template filled with data from anyone. Reading a file outside `HtmlOptions.BaseDirectory`, fetching over the network without `AllowRemoteImages`/`AllowRemoteStyleSheets`, or reaching the machine's own network without `allowPrivateNetworks` (through a redirection or a name that resolves differently, too) are all in scope.
 - **Encryption.** Papira encrypts with AES-256 (revision 6). Weaknesses in key derivation, permission handling or the use of randomness are in scope. Malformed input should fail with an exception (`InvalidDataException`, `NotSupportedException`). Crashes, hangs, unbounded memory use or out-of-bounds access caused by crafted input are all in scope.
 - **Resource exhaustion.** Layouts that make the engine loop without progress should hit `DocumentSettings.MaxPages` or throw `DocumentLayoutException`.
 

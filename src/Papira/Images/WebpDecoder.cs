@@ -35,12 +35,17 @@ internal static class WebpDecoder
             var tag = BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(position));
             var length = (int)BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(position + 4));
             var payload = position + 8;
-            if (length < 0 || payload + length > end)
+            // The sum is taken in 64 bits, because a length near the top of the range would wrap a 32-bit one
+            // around to a small number that passes the check.
+            if (length < 0 || (long)payload + length > end)
                 throw new InvalidDataException("A chunk of the WebP file runs past its end.");
 
             switch (tag)
             {
                 case 0x56503858: // "VP8X": the extended header, which gives the size of the canvas
+                    if (length < 10)
+                        throw new InvalidDataException("The extended header of the WebP file is too short.");
+
                     width = ReadUInt24(data, payload + 4) + 1;
                     height = ReadUInt24(data, payload + 7) + 1;
                     break;
@@ -102,9 +107,39 @@ internal static class WebpDecoder
 
     public static EncodedImage Encode(WebpInfo info, CompressionLevel level)
     {
-        var pixels = Decode(info);
+        byte[] rgb;
+        byte[]? alpha;
 
-        var rgb = new byte[info.Width * info.Height * 3];
+        if (info.Lossless)
+        {
+            (rgb, alpha) = Split(DecodeLossless(info));
+        }
+        else
+        {
+            // The lossy decoder already gives three bytes a pixel, so they are kept as they are: packing them
+            // into whole pixels only to take them apart again would hold a large picture in memory three times.
+            rgb = WebpLossy.DecodeRgb(info.Data, info.Picture, info.PictureLength, info.Width, info.Height);
+            alpha = info.AlphaLength > 0 ? DecodeAlpha(info) : null;
+            if (alpha != null && !alpha.AsSpan().ContainsAnyExcept((byte)255))
+                alpha = null;
+        }
+
+        return new EncodedImage
+        {
+            Width = info.Width,
+            Height = info.Height,
+            Data = Pdf.PdfWriter.Deflate(rgb, level),
+            Filter = "FlateDecode",
+            BitsPerComponent = 8,
+            ColorSpace = b => b.Ascii("/DeviceRGB"),
+            SoftMask = alpha == null ? null : Pdf.PdfWriter.Deflate(alpha, level),
+        };
+    }
+
+    /// <summary>Takes pixels apart into their colour and, when any of them is not opaque, their transparency.</summary>
+    private static (byte[] Rgb, byte[]? Alpha) Split(uint[] pixels)
+    {
+        var rgb = new byte[pixels.Length * 3];
         byte[]? alpha = null;
 
         for (var i = 0; i < pixels.Length; i++)
@@ -121,16 +156,7 @@ internal static class WebpDecoder
             alpha[i] = a;
         }
 
-        return new EncodedImage
-        {
-            Width = info.Width,
-            Height = info.Height,
-            Data = Pdf.PdfWriter.Deflate(rgb, level),
-            Filter = "FlateDecode",
-            BitsPerComponent = 8,
-            ColorSpace = b => b.Ascii("/DeviceRGB"),
-            SoftMask = alpha == null ? null : Pdf.PdfWriter.Deflate(alpha, level),
-        };
+        return (rgb, alpha);
     }
 
     private static byte[] CreateOpaque(int length)
@@ -140,27 +166,12 @@ internal static class WebpDecoder
         return alpha;
     }
 
-    /// <summary>The pixels of the picture, one 32-bit value each as alpha, red, green and blue.</summary>
-    private static uint[] Decode(WebpInfo info)
+    /// <summary>The pixels of a lossless picture, one 32-bit value each as alpha, red, green and blue.</summary>
+    private static uint[] DecodeLossless(WebpInfo info)
     {
-        if (info.Lossless)
-        {
-            var lossless = WebpLossless.Decode(info.Data, info.Picture, info.PictureLength, out var width, out var height);
-            if (width != info.Width || height != info.Height)
-                throw new InvalidDataException("The WebP file disagrees with itself about the size of the picture.");
-
-            return lossless;
-        }
-
-        var rgb = WebpLossy.DecodeRgb(info.Data, info.Picture, info.PictureLength, info.Width, info.Height);
-        var alpha = info.AlphaLength > 0 ? DecodeAlpha(info) : null;
-
-        var pixels = new uint[info.Width * info.Height];
-        for (var i = 0; i < pixels.Length; i++)
-        {
-            var opacity = alpha?[i] ?? 255;
-            pixels[i] = ((uint)opacity << 24) | ((uint)rgb[i * 3] << 16) | ((uint)rgb[i * 3 + 1] << 8) | rgb[i * 3 + 2];
-        }
+        var pixels = WebpLossless.Decode(info.Data, info.Picture, info.PictureLength, out var width, out var height);
+        if (width != info.Width || height != info.Height)
+            throw new InvalidDataException("The WebP file disagrees with itself about the size of the picture.");
 
         return pixels;
     }

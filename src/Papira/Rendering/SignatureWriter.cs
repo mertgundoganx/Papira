@@ -26,8 +26,16 @@ internal sealed class SignaturePlaceholder
 /// </summary>
 internal static class SignatureWriter
 {
-    /// <summary>How much room the signature is given, in bytes. A certificate chain rarely needs half of it.</summary>
-    private const int SignatureBytes = 8192;
+    /// <summary>The least room the signature is given, in bytes. A certificate chain rarely needs half of it.</summary>
+    private const int MinimumSignatureBytes = 8192;
+
+    /// <summary>
+    /// How much room the signature needs: the certificates it carries, and room besides for the signature
+    /// value, the signed attributes and the structure around them. A long chain of large certificates no
+    /// longer runs out of room once the whole document has been laid out and written.
+    /// </summary>
+    private static int SignatureBytes(PdfSignatureSettings settings) =>
+        Math.Max(MinimumSignatureBytes, 4096 + settings.Certificate.RawData.Length + settings.Chain.Sum(c => c.RawData.Length));
 
     /// <summary>The width of each number of the byte range, so that they can be filled in afterwards.</summary>
     private const int NumberWidth = 10;
@@ -47,38 +55,40 @@ internal static class SignatureWriter
         o.Ascii("]/Contents");
 
         var contentsOffset = writer.Position;
+        var signatureBytes = SignatureBytes(settings);
         o.Byte((byte)'<');
-        for (var i = 0; i < SignatureBytes * 2; i++)
+        for (var i = 0; i < signatureBytes * 2; i++)
             o.Byte((byte)'0');
 
         o.Byte((byte)'>');
 
+        // The strings go through the writer, which would encrypt them in a protected document.
         o.Ascii("/M");
-        o.AsciiString(PdfDate(date));
+        writer.AsciiString(PdfDate(date));
 
         var name = settings.Name ?? Subject(settings);
         if (!string.IsNullOrEmpty(name))
         {
             o.Ascii("/Name");
-            o.TextString(name);
+            writer.TextString(name);
         }
 
         if (!string.IsNullOrEmpty(settings.Reason))
         {
             o.Ascii("/Reason");
-            o.TextString(settings.Reason);
+            writer.TextString(settings.Reason);
         }
 
         if (!string.IsNullOrEmpty(settings.Location))
         {
             o.Ascii("/Location");
-            o.TextString(settings.Location);
+            writer.TextString(settings.Location);
         }
 
         if (!string.IsNullOrEmpty(settings.ContactInfo))
         {
             o.Ascii("/ContactInfo");
-            o.TextString(settings.ContactInfo);
+            writer.TextString(settings.ContactInfo);
         }
 
         o.Ascii(">>");
@@ -88,7 +98,7 @@ internal static class SignatureWriter
         {
             RangeOffset = rangeOffset,
             ContentsOffset = contentsOffset,
-            ContentsLength = SignatureBytes * 2,
+            ContentsLength = signatureBytes * 2,
         };
     }
 

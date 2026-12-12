@@ -10,7 +10,9 @@ Thank you for considering a contribution! Bug reports, documentation fixes and p
 
 ## Development setup
 
-Requirements: [.NET SDK 10](https://dotnet.microsoft.com/download) (the version is pinned in `global.json`). To run the tests on both target frameworks you also need the .NET 8 runtime.
+Requirements: [.NET SDK 11](https://dotnet.microsoft.com/download) (the version is pinned in `global.json`). The library is built for .NET 8 and .NET 10, and the tests run on .NET 8, 10 and 11, so you also need the .NET 8 and .NET 10 runtimes to run all of them; `dotnet test -f net11.0` runs them on the SDK's own runtime alone.
+
+The tests use xUnit v3 on Microsoft.Testing.Platform, which `global.json` turns on for `dotnet test`.
 
 ```bash
 git clone https://github.com/mertgundoganx/Papira.git

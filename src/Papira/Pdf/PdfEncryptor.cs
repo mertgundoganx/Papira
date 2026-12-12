@@ -7,14 +7,23 @@ namespace Papira.Pdf;
 /// Standard security handler with AES-256 (revision 6, PDF 2.0): encrypts every string and stream of the
 /// document with one file key, which the user and owner passwords unlock.
 /// </summary>
-internal sealed class PdfEncryptor
+internal sealed class PdfEncryptor : IDisposable
 {
     private readonly byte[] _fileKey;
+    private readonly Aes _aes;
 
     public PdfEncryptor(string userPassword, string ownerPassword, int permissions)
     {
         Permissions = permissions;
         _fileKey = RandomNumberGenerator.GetBytes(32);
+        _aes = Aes.Create();
+        _aes.Key = _fileKey;
+
+        // A reader tries the empty password against the owner entry before it asks for one, so an empty
+        // owner password would open the file with every permission and the user password would protect
+        // nothing. Without an owner password nobody can lift the restrictions, which is what was asked for.
+        if (string.IsNullOrEmpty(ownerPassword))
+            ownerPassword = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 
         var user = Password(userPassword);
         var owner = Password(ownerPassword);
@@ -29,6 +38,9 @@ internal sealed class PdfEncryptor
         O = [.. Hash(owner, ownerValidationSalt, U), .. ownerValidationSalt, .. ownerKeySalt];
         OwnerKey = Encrypt(Hash(owner, ownerKeySalt, U), _fileKey);
 
+        CryptographicOperations.ZeroMemory(user);
+        CryptographicOperations.ZeroMemory(owner);
+
         // The permissions block is stored encrypted so a reader can detect tampering.
         var block = new byte[16];
         BitConverter.TryWriteBytes(block, permissions);
@@ -42,9 +54,7 @@ internal sealed class PdfEncryptor
         // The specification asks for this one block to be encrypted on its own, with no chaining and no
         // padding (ISO 32000-2, 7.6.4.4.3). It is a single block of mostly random bytes that a reader
         // decrypts to check the permissions against, so it carries nothing that could repeat.
-        using var aes = Aes.Create();
-        aes.Key = _fileKey;
-        Perms = aes.EncryptEcb(block, PaddingMode.None);
+        Perms = _aes.EncryptEcb(block, PaddingMode.None);
     }
 
     public int Permissions { get; }
@@ -63,24 +73,42 @@ internal sealed class PdfEncryptor
     /// <summary>Encrypts a string or stream with AES-256-CBC; the random initialisation vector is prefixed.</summary>
     public byte[] EncryptData(ReadOnlySpan<byte> data)
     {
-        using var aes = Aes.Create();
-        aes.Key = _fileKey;
-        aes.Mode = CipherMode.CBC;
-        aes.Padding = PaddingMode.PKCS7;
-        var iv = RandomNumberGenerator.GetBytes(16);
-        aes.IV = iv;
-        return [.. iv, .. aes.EncryptCbc(data, iv)];
+        // PKCS #7 always pads, by a whole block when the data already fills its last one.
+        var result = new byte[16 + (data.Length / 16 + 1) * 16];
+        var iv = result.AsSpan(0, 16);
+        RandomNumberGenerator.Fill(iv);
+        _aes.EncryptCbc(data, iv, result.AsSpan(16), PaddingMode.PKCS7);
+        return result;
     }
 
-    /// <summary>Passwords are UTF-8 and at most 127 bytes long (ISO 32000-2, 7.6.4.3.3).</summary>
+    public void Dispose()
+    {
+        _aes.Dispose();
+        CryptographicOperations.ZeroMemory(_fileKey);
+    }
+
+    /// <summary>
+    /// Passwords are UTF-8 and at most 127 bytes long (ISO 32000-2, 7.6.4.3.3), prepared with SASLprep so a
+    /// password typed as decomposed characters, as some keyboards send them, still opens the file. NFKC
+    /// with the spaces mapped is what SASLprep does to any password a person can type.
+    /// </summary>
     private static byte[] Password(string password)
     {
-        var bytes = Encoding.UTF8.GetBytes(password ?? string.Empty);
+        var prepared = new StringBuilder((password ?? string.Empty).Length);
+        foreach (var c in password ?? string.Empty)
+        {
+            if (c is '\u00AD' or '\u034F' or '\u1806' or '\u180B' or '\u180C' or '\u180D' or '\u200B' or '\u200C' or '\u200D' or '\u2060' or '\uFEFF' || c is >= '\uFE00' and <= '\uFE0F')
+                continue; // mapped to nothing (RFC 3454, B.1)
+            prepared.Append(char.IsWhiteSpace(c) && c > '\u007F' ? ' ' : c); // non-ASCII spaces (C.1.2)
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(prepared.ToString().Normalize(NormalizationForm.FormKC));
+        // Cut at 127 bytes even inside a character, as a reader does when it checks the password.
         return bytes.Length <= 127 ? bytes : bytes[..127];
     }
 
     /// <summary>Hardened password hash of revision 6 (ISO 32000-2, algorithm 2.B).</summary>
-    private static byte[] Hash(byte[] password, byte[] salt, byte[] userData)
+    internal static byte[] Hash(byte[] password, byte[] salt, byte[] userData)
     {
         var k = SHA256.HashData([.. password, .. salt, .. userData]);
 

@@ -74,22 +74,39 @@ internal sealed class GlyphPositioning : LayoutTable
     /// </summary>
     private static void Propagate(ShapingBuffer buffer, bool rightToLeft, int index)
     {
-        ref var glyph = ref buffer[index];
-        if (glyph.AttachType == AttachmentKind.None)
+        if (buffer[index].AttachType == AttachmentKind.None)
             return;
 
-        var chain = glyph.AttachChain;
-        var kind = glyph.AttachType;
-        glyph.AttachType = AttachmentKind.None;
-        glyph.AttachChain = 0;
+        // The glyph this one hangs on has to know its own place first, and so on down the chain. The chain
+        // is followed with a list rather than by recursion: the letters of a cursive script hang on one
+        // another along a whole run, and a long run would otherwise use up the stack.
+        var chain = new List<(int Index, int Target, AttachmentKind Kind)>();
+        for (var current = index; ;)
+        {
+            ref var glyph = ref buffer[current];
+            if (glyph.AttachType == AttachmentKind.None)
+                break;
 
-        var target = index + chain;
-        if (chain == 0 || target < 0 || target >= buffer.Length)
-            return;
+            var offset = glyph.AttachChain;
+            var kind = glyph.AttachType;
+            glyph.AttachType = AttachmentKind.None;
+            glyph.AttachChain = 0;
 
-        // The glyph this one hangs on has to know its own place first.
-        Propagate(buffer, rightToLeft, target);
+            var target = current + offset;
+            if (offset == 0 || target < 0 || target >= buffer.Length)
+                break;
 
+            chain.Add((current, target, kind));
+            current = target;
+        }
+
+        for (var i = chain.Count - 1; i >= 0; i--)
+            Attach(buffer, rightToLeft, chain[i].Index, chain[i].Target, chain[i].Kind);
+    }
+
+    /// <summary>Moves a glyph by the place of the one it hangs on, which is already in its own place.</summary>
+    private static void Attach(ShapingBuffer buffer, bool rightToLeft, int index, int target, AttachmentKind kind)
+    {
         if (kind == AttachmentKind.Mark)
         {
             buffer[index].XOffset += buffer[target].XOffset;
@@ -164,22 +181,26 @@ internal sealed class GlyphPositioning : LayoutTable
 
     // ---- Reading -----------------------------------------------------------------------------------
 
-    private static LayoutSubtable? ReadSubtable(byte[] data, int subtable, int type, int glyphCount)
+    private static LayoutSubtable? ReadSubtable(LayoutReader reader, int subtable, int type)
     {
-        var format = U16(data, subtable);
+        var format = U16(reader.Data, subtable);
         return type switch
         {
-            1 => ReadSingle(data, subtable, format, glyphCount),
-            2 => ReadPair(data, subtable, format, glyphCount),
-            3 => ReadCursive(data, subtable, format, glyphCount),
-            4 => ReadMarkToBase(data, subtable, format, glyphCount),
-            5 => ReadMarkToLigature(data, subtable, format, glyphCount),
-            6 => ReadMarkToMark(data, subtable, format, glyphCount),
-            7 => ReadContext(data, subtable, format, glyphCount, false),
-            8 => ReadContext(data, subtable, format, glyphCount, true),
+            1 => ReadSingle(reader, subtable, format),
+            2 => ReadPair(reader, subtable, format),
+            3 => ReadCursive(reader, subtable, format),
+            4 => ReadMarkToBase(reader, subtable, format),
+            5 => ReadMarkToLigature(reader, subtable, format),
+            6 => ReadMarkToMark(reader, subtable, format),
+            7 => ReadContext(reader, subtable, format, false),
+            8 => ReadContext(reader, subtable, format, true),
             _ => null,
         };
     }
+
+    // What a value and an anchor take in memory once read, which is what reading them counts.
+    private const int ValueBytes = 6;
+    private const int AnchorBytes = 6;
 
     /// <summary>How many bytes a value record of this format takes.</summary>
     private static int ValueSize(int format) => System.Numerics.BitOperations.PopCount((uint)(format & 0xFFFF)) * 2;
@@ -229,9 +250,10 @@ internal sealed class GlyphPositioning : LayoutTable
         return new Anchor((short)U16(data, anchor + 2), (short)U16(data, anchor + 4), true);
     }
 
-    private static SingleSubtable? ReadSingle(byte[] data, int subtable, int format, int glyphCount)
+    private static SingleSubtable? ReadSingle(LayoutReader reader, int subtable, int format)
     {
-        var coverage = ReadCoverage(data, subtable + U16(data, subtable + 2), glyphCount);
+        var data = reader.Data;
+        var coverage = reader.Coverage(subtable + U16(data, subtable + 2));
         var valueFormat = U16(data, subtable + 4);
 
         if (format == 1)
@@ -242,6 +264,7 @@ internal sealed class GlyphPositioning : LayoutTable
 
         var count = U16(data, subtable + 6);
         var size = ValueSize(valueFormat);
+        reader.Charge(count, ValueBytes);
         var values = new Value[count];
         for (var i = 0; i < count; i++)
             values[i] = ReadValue(data, subtable + 8 + i * size, valueFormat);
@@ -249,20 +272,23 @@ internal sealed class GlyphPositioning : LayoutTable
         return new SingleSubtable(coverage, values);
     }
 
-    private static LayoutSubtable? ReadPair(byte[] data, int subtable, int format, int glyphCount)
+    private static LayoutSubtable? ReadPair(LayoutReader reader, int subtable, int format)
     {
-        var coverage = ReadCoverage(data, subtable + U16(data, subtable + 2), glyphCount);
+        var data = reader.Data;
+        var coverage = reader.Coverage(subtable + U16(data, subtable + 2));
         int first = U16(data, subtable + 4), second = U16(data, subtable + 6);
         int firstSize = ValueSize(first), secondSize = ValueSize(second);
 
         if (format == 1)
         {
             var setCount = U16(data, subtable + 8);
+            reader.Charge(setCount, 8);
             var sets = new Pair[setCount][];
             for (var i = 0; i < setCount; i++)
             {
                 var set = subtable + U16(data, subtable + 10 + i * 2);
                 var count = U16(data, set);
+                reader.Charge(count, 2 * ValueBytes + sizeof(ushort));
                 var pairs = new Pair[count];
                 for (var p = 0; p < count; p++)
                 {
@@ -283,14 +309,15 @@ internal sealed class GlyphPositioning : LayoutTable
         if (format != 2)
             return null;
 
-        var firstClasses = ReadClassDef(data, subtable + U16(data, subtable + 8), glyphCount);
-        var secondClasses = ReadClassDef(data, subtable + U16(data, subtable + 10), glyphCount);
+        var firstClasses = reader.ClassDef(subtable + U16(data, subtable + 8));
+        var secondClasses = reader.ClassDef(subtable + U16(data, subtable + 10));
         int firstCount = U16(data, subtable + 12), secondCount = U16(data, subtable + 14);
 
         // A crafted font could claim a grid of billions of cells.
         if ((long)firstCount * secondCount > 1_000_000)
             return null;
 
+        reader.Charge((long)firstCount * secondCount * 2, ValueBytes);
         var values = new Value[firstCount * secondCount * 2];
         var cell = firstSize + secondSize;
         for (var f = 0; f < firstCount; f++)
@@ -306,13 +333,15 @@ internal sealed class GlyphPositioning : LayoutTable
         return new ClassPairSubtable(coverage, firstClasses, secondClasses, secondCount, values, second != 0);
     }
 
-    private static CursiveSubtable? ReadCursive(byte[] data, int subtable, int format, int glyphCount)
+    private static CursiveSubtable? ReadCursive(LayoutReader reader, int subtable, int format)
     {
         if (format != 1)
             return null;
 
-        var coverage = ReadCoverage(data, subtable + U16(data, subtable + 2), glyphCount);
+        var data = reader.Data;
+        var coverage = reader.Coverage(subtable + U16(data, subtable + 2));
         var count = U16(data, subtable + 4);
+        reader.Charge(count, 2 * AnchorBytes);
         var entries = new Anchor[count];
         var exits = new Anchor[count];
         for (var i = 0; i < count; i++)
@@ -328,11 +357,13 @@ internal sealed class GlyphPositioning : LayoutTable
     }
 
     /// <summary>The marks of a lookup: which class each one belongs to, and where it is fastened.</summary>
-    private static (int[] Coverage, MarkRecord[] Marks) ReadMarks(byte[] data, int subtable, int coverageOffset, int arrayOffset, int glyphCount)
+    private static (int[] Coverage, MarkRecord[] Marks) ReadMarks(LayoutReader reader, int subtable, int coverageOffset, int arrayOffset)
     {
-        var coverage = ReadCoverage(data, subtable + coverageOffset, glyphCount);
+        var data = reader.Data;
+        var coverage = reader.Coverage(subtable + coverageOffset);
         var array = subtable + arrayOffset;
         var count = U16(data, array);
+        reader.Charge(count, sizeof(ushort) + AnchorBytes);
         var marks = new MarkRecord[count];
         for (var i = 0; i < count; i++)
         {
@@ -345,11 +376,13 @@ internal sealed class GlyphPositioning : LayoutTable
     }
 
     /// <summary>A table of anchors: one row per glyph, one column per mark class.</summary>
-    private static Anchor[] ReadAnchorGrid(byte[] data, int array, int rows, int columns)
+    private static Anchor[] ReadAnchorGrid(LayoutReader reader, int array, int rows, int columns)
     {
         if ((long)rows * columns > 1_000_000)
             throw new InvalidDataException("The font has a larger mark table than Papira supports.");
 
+        var data = reader.Data;
+        reader.Charge((long)rows * columns, AnchorBytes);
         var anchors = new Anchor[rows * columns];
         for (var r = 0; r < rows; r++)
         {
@@ -363,30 +396,33 @@ internal sealed class GlyphPositioning : LayoutTable
         return anchors;
     }
 
-    private static MarkToBaseSubtable? ReadMarkToBase(byte[] data, int subtable, int format, int glyphCount)
+    private static MarkToBaseSubtable? ReadMarkToBase(LayoutReader reader, int subtable, int format)
     {
         if (format != 1)
             return null;
 
-        var (markCoverage, marks) = ReadMarks(data, subtable, U16(data, subtable + 2), U16(data, subtable + 8), glyphCount);
-        var baseCoverage = ReadCoverage(data, subtable + U16(data, subtable + 4), glyphCount);
+        var data = reader.Data;
+        var (markCoverage, marks) = ReadMarks(reader, subtable, U16(data, subtable + 2), U16(data, subtable + 8));
+        var baseCoverage = reader.Coverage(subtable + U16(data, subtable + 4));
         var classes = U16(data, subtable + 6);
         var baseArray = subtable + U16(data, subtable + 10);
-        var anchors = ReadAnchorGrid(data, baseArray, U16(data, baseArray), classes);
+        var anchors = ReadAnchorGrid(reader, baseArray, U16(data, baseArray), classes);
 
         return new MarkToBaseSubtable(markCoverage, marks, baseCoverage, anchors, classes);
     }
 
-    private static MarkToLigatureSubtable? ReadMarkToLigature(byte[] data, int subtable, int format, int glyphCount)
+    private static MarkToLigatureSubtable? ReadMarkToLigature(LayoutReader reader, int subtable, int format)
     {
         if (format != 1)
             return null;
 
-        var (markCoverage, marks) = ReadMarks(data, subtable, U16(data, subtable + 2), U16(data, subtable + 8), glyphCount);
-        var ligatureCoverage = ReadCoverage(data, subtable + U16(data, subtable + 4), glyphCount);
+        var data = reader.Data;
+        var (markCoverage, marks) = ReadMarks(reader, subtable, U16(data, subtable + 2), U16(data, subtable + 8));
+        var ligatureCoverage = reader.Coverage(subtable + U16(data, subtable + 4));
         var classes = U16(data, subtable + 6);
         var ligatureArray = subtable + U16(data, subtable + 10);
         var ligatureCount = U16(data, ligatureArray);
+        reader.Charge(ligatureCount, 12);
 
         // One table of anchors per ligature, with a row per component of it.
         var attachments = new Anchor[ligatureCount][];
@@ -395,22 +431,23 @@ internal sealed class GlyphPositioning : LayoutTable
         {
             var attach = ligatureArray + U16(data, ligatureArray + 2 + i * 2);
             components[i] = U16(data, attach);
-            attachments[i] = ReadAnchorGrid(data, attach, components[i], classes);
+            attachments[i] = ReadAnchorGrid(reader, attach, components[i], classes);
         }
 
         return new MarkToLigatureSubtable(markCoverage, marks, ligatureCoverage, attachments, components, classes);
     }
 
-    private static MarkToMarkSubtable? ReadMarkToMark(byte[] data, int subtable, int format, int glyphCount)
+    private static MarkToMarkSubtable? ReadMarkToMark(LayoutReader reader, int subtable, int format)
     {
         if (format != 1)
             return null;
 
-        var (markCoverage, marks) = ReadMarks(data, subtable, U16(data, subtable + 2), U16(data, subtable + 8), glyphCount);
-        var baseCoverage = ReadCoverage(data, subtable + U16(data, subtable + 4), glyphCount);
+        var data = reader.Data;
+        var (markCoverage, marks) = ReadMarks(reader, subtable, U16(data, subtable + 2), U16(data, subtable + 8));
+        var baseCoverage = reader.Coverage(subtable + U16(data, subtable + 4));
         var classes = U16(data, subtable + 6);
         var baseArray = subtable + U16(data, subtable + 10);
-        var anchors = ReadAnchorGrid(data, baseArray, U16(data, baseArray), classes);
+        var anchors = ReadAnchorGrid(reader, baseArray, U16(data, baseArray), classes);
 
         return new MarkToMarkSubtable(markCoverage, marks, baseCoverage, anchors, classes);
     }

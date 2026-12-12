@@ -27,13 +27,14 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
             8.0.x
             10.0.x
+            11.0.x
 
       - name: Restore
         run: dotnet restore
@@ -42,23 +43,26 @@ jobs:
         run: dotnet build -c Release --no-restore
 
       - name: Test
-        run: dotnet test -c Release --no-build --blame-hang-timeout 5m
+        run: dotnet test -c Release --no-build --hangdump --hangdump-timeout 5m
 
   test-container:
     name: Test in container without fonts
     runs-on: ubuntu-latest
-    container: mcr.microsoft.com/dotnet/sdk:10.0
+    container: mcr.microsoft.com/dotnet/sdk:11.0
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Remove any system fonts
         run: rm -rf /usr/share/fonts /usr/local/share/fonts
 
       - name: Test
-        run: dotnet test -c Release -f net10.0 --blame-hang-timeout 5m
+        run: dotnet test -c Release -f net11.0 --hangdump --hangdump-timeout 5m
 
+      # The samples target the LTS runtime; the image carries only the newest one.
       - name: Generate sample documents
+        env:
+          DOTNET_ROLL_FORWARD: Major
         run: |
           dotnet run -c Release --project samples/Papira.Samples -- invoice
           dotnet run -c Release --project samples/Papira.Samples -- features
@@ -68,11 +72,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Install qpdf
         run: sudo apt-get update && sudo apt-get install -y qpdf
@@ -125,7 +131,7 @@ jobs:
       - name: Validate the HTML report against PDF/UA-1
         run: ./verapdf/verapdf -f ua1 --format text samples/Papira.Samples/bin/Release/net10.0/output/html.pdf
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sample-pdfs
           path: samples/Papira.Samples/bin/Release/net10.0/output/*.pdf
@@ -136,11 +142,13 @@ jobs:
     timeout-minutes: 20
     needs: test
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       # The library says it can be trimmed and compiled ahead of time; this is what says so.
       - name: Publish a sample as a native binary
@@ -164,18 +172,19 @@ jobs:
     timeout-minutes: 20
     needs: test
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
             8.0.x
             10.0.x
+            11.0.x
 
       - name: Pack
         run: dotnet pack src/Papira -c Release -o artifacts
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nuget-package
           path: artifacts/*

@@ -32,6 +32,11 @@ internal sealed class ColorGlyphs
 {
     private const int MaxLayers = 256;
 
+    // The most an SVG document may come to once unpacked. The documents of real fonts are a few kilobytes
+    // to a few megabytes; a gzip stream can unpack to a thousand times its size, so it is read up to this
+    // and no further.
+    private const int MaxDocumentSize = 8 << 20;
+
     public static readonly ColorGlyphs None = new();
 
     private readonly TrueTypeFont? _font;
@@ -43,6 +48,10 @@ internal sealed class ColorGlyphs
     private readonly ConcurrentDictionary<int, Image?> _bitmaps = new();
     private readonly ConcurrentDictionary<int, Svg.SvgDocument?> _drawings = new();
     private readonly Func<ushort, BitmapGlyph?>? _bitmapReader;
+
+    // The SVG table lists its documents by glyph, in order and without overlaps, so a glyph is found by
+    // halving the list. A font that does not keep to that is searched from the start.
+    private readonly bool _documentsSorted;
 
     private ColorGlyphs()
     {
@@ -62,6 +71,10 @@ internal sealed class ColorGlyphs
         _palette = palette;
         _bitmapReader = bitmapReader;
         _documents = documents;
+
+        _documentsSorted = true;
+        for (var i = 0; i < documents.Count && _documentsSorted; i++)
+            _documentsSorted = documents[i].First <= documents[i].Last && (i == 0 || documents[i - 1].Last < documents[i].First);
     }
 
     public bool IsEmpty => _layerRanges.Count == 0 && _bitmapReader == null && _documents.Count == 0;
@@ -110,7 +123,7 @@ internal sealed class ColorGlyphs
                 var data = Decompress(_font!.Data.AsSpan(offset, length).ToArray());
                 return Svg.SvgParser.Parse(data, $"glyph{glyph}");
             }
-            catch (Exception e) when (e is InvalidDataException or IndexOutOfRangeException or ArgumentOutOfRangeException)
+            catch (Exception e) when (e is InvalidDataException or IndexOutOfRangeException or ArgumentOutOfRangeException or ArgumentException or OverflowException)
             {
                 return null;
             }
@@ -119,16 +132,37 @@ internal sealed class ColorGlyphs
 
     private int Document(ushort glyph)
     {
-        for (var i = 0; i < _documents.Count; i++)
+        if (!_documentsSorted)
         {
-            if (glyph >= _documents[i].First && glyph <= _documents[i].Last)
-                return i;
+            for (var i = 0; i < _documents.Count; i++)
+            {
+                if (glyph >= _documents[i].First && glyph <= _documents[i].Last)
+                    return i;
+            }
+
+            return -1;
+        }
+
+        var low = 0;
+        var high = _documents.Count - 1;
+        while (low <= high)
+        {
+            var middle = (low + high) / 2;
+            if (glyph < _documents[middle].First)
+                high = middle - 1;
+            else if (glyph > _documents[middle].Last)
+                low = middle + 1;
+            else
+                return middle;
         }
 
         return -1;
     }
 
-    /// <summary>An SVG document of a font may be stored gzipped.</summary>
+    /// <summary>
+    /// An SVG document of a font may be stored gzipped. One that would unpack to more than any glyph
+    /// needs is treated as unreadable, and the glyph is drawn without its colours.
+    /// </summary>
     private static byte[] Decompress(byte[] data)
     {
         if (data.Length < 2 || data[0] != 0x1F || data[1] != 0x8B)
@@ -136,8 +170,17 @@ internal sealed class ColorGlyphs
 
         using var input = new MemoryStream(data);
         using var gzip = new GZipStream(input, CompressionMode.Decompress);
-        using var output = new MemoryStream(data.Length * 4);
-        gzip.CopyTo(output, 64 * 1024);
+        using var output = new MemoryStream(Math.Min(data.Length * 4, MaxDocumentSize));
+        var chunk = new byte[64 * 1024];
+        int read;
+        while ((read = gzip.Read(chunk, 0, chunk.Length)) > 0)
+        {
+            if (output.Length + read > MaxDocumentSize)
+                throw new InvalidDataException("The SVG document of the glyph is larger than Papira supports.");
+
+            output.Write(chunk, 0, read);
+        }
+
         return output.ToArray();
     }
 
@@ -241,31 +284,52 @@ internal sealed class ColorGlyphs
         strikes.Sort((left, right) => right.Ppem.CompareTo(left.Ppem));
         var cache = new ConcurrentDictionary<ushort, BitmapGlyph?>();
 
+        var tableEnd = (long)sbix + length;
         return glyph => cache.GetOrAdd(glyph, key =>
         {
-            foreach (var (strike, ppem) in strikes)
+            // The glyphs are read when they are first drawn, long after the table was loaded, so a broken
+            // record only costs that glyph its picture; it is then drawn as a plain outline.
+            try
             {
-                var record = strike + 4 + key * 4;
-                var start = (int)U32(data, record);
-                var end = (int)U32(data, record + 4);
-                if (end - start <= 8)
-                    continue;
+                if (key >= font.GlyphCount)
+                    return null;
 
-                // Each record is a graphic type with an offset, then the picture itself.
-                if (U32(data, strike + start + 4) != Tag("png "))
-                    continue;
+                foreach (var (strike, ppem) in strikes)
+                {
+                    if (ppem == 0)
+                        continue;
 
-                var image = ReadImage(data, strike + start + 8, end - start - 8);
-                if (image == null)
-                    continue;
+                    // A strike holds an offset per glyph and one more, so that each picture ends where the
+                    // next begins; offsets count from the start of the strike.
+                    var record = strike + 4 + key * 4;
+                    if (record + 8 > tableEnd)
+                        continue;
 
-                var scale = (float)font.UnitsPerEm / ppem;
-                var originX = (short)U16(data, strike + start) * scale;
-                var originY = (short)U16(data, strike + start + 2) * scale;
-                return new BitmapGlyph(image, originX, -(image.Height * scale + originY), image.Width * scale, image.Height * scale);
+                    long start = U32(data, record), end = U32(data, record + 4);
+                    if (end - start <= 8 || strike + end > tableEnd)
+                        continue;
+
+                    // Each record is a graphic type with an offset, then the picture itself.
+                    var picture = (int)(strike + start);
+                    if (U32(data, picture + 4) != Tag("png "))
+                        continue;
+
+                    var image = ReadImage(data, picture + 8, (int)(end - start - 8));
+                    if (image == null)
+                        continue;
+
+                    var scale = (float)font.UnitsPerEm / ppem;
+                    var originX = (short)U16(data, picture) * scale;
+                    var originY = (short)U16(data, picture + 2) * scale;
+                    return new BitmapGlyph(image, originX, -(image.Height * scale + originY), image.Width * scale, image.Height * scale);
+                }
+
+                return null;
             }
-
-            return null;
+            catch (Exception e) when (e is IndexOutOfRangeException or ArgumentOutOfRangeException or ArgumentException or OverflowException or InvalidDataException)
+            {
+                return null;
+            }
         });
     }
 
@@ -298,34 +362,43 @@ internal sealed class ColorGlyphs
 
         return glyph => cache.GetOrAdd(glyph, key =>
         {
-            foreach (var (array, tables, first, last, ppem) in sizes)
+            // As with sbix, a broken record found when the glyph is drawn only costs it its picture.
+            try
             {
-                if (key < first || key > last || ppem == 0)
-                    continue;
+                foreach (var (array, tables, first, last, ppem) in sizes)
+                {
+                    if (key < first || key > last || ppem == 0)
+                        continue;
 
-                if (!TryFindBitmap(data, array, tables, key, out var offset, out var length, out var format))
-                    continue;
+                    if (!TryFindBitmap(data, array, tables, key, out var offset, out var length, out var format))
+                        continue;
 
-                // Formats 17, 18 and 19 hold a PNG; what comes before it differs in size.
-                var header = format switch { 17 => 5, 18 => 8, 19 => 0, _ => -1 };
-                if (header < 0 || length <= header + 4)
-                    continue;
+                    // Formats 17, 18 and 19 hold a PNG; what comes before it differs in size.
+                    var header = format switch { 17 => 5, 18 => 8, 19 => 0, _ => -1 };
+                    if (header < 0 || length <= header + 4)
+                        continue;
 
-                var start = cbdt + offset + header + 4;
-                if (start < cbdt || start + length - header - 4 > cbdt + cbdtLength)
-                    continue;
+                    // The record, metrics included, has to lie inside the table.
+                    var record = (long)cbdt + offset;
+                    if (offset < 0 || record + length > (long)cbdt + cbdtLength)
+                        continue;
 
-                var image = ReadImage(data, start, length - header - 4);
-                if (image == null)
-                    continue;
+                    var image = ReadImage(data, (int)record + header + 4, length - header - 4);
+                    if (image == null)
+                        continue;
 
-                var scale = (float)font.UnitsPerEm / ppem;
-                var bearingX = format == 19 ? 0 : (sbyte)data[cbdt + offset + 2] * scale;
-                var bearingY = format == 19 ? image.Height * scale : (sbyte)data[cbdt + offset + 3] * scale;
-                return new BitmapGlyph(image, bearingX, -bearingY, image.Width * scale, image.Height * scale);
+                    var scale = (float)font.UnitsPerEm / ppem;
+                    var bearingX = format == 19 ? 0 : (sbyte)data[record + 2] * scale;
+                    var bearingY = format == 19 ? image.Height * scale : (sbyte)data[record + 3] * scale;
+                    return new BitmapGlyph(image, bearingX, -bearingY, image.Width * scale, image.Height * scale);
+                }
+
+                return null;
             }
-
-            return null;
+            catch (Exception e) when (e is IndexOutOfRangeException or ArgumentOutOfRangeException or ArgumentException or OverflowException or InvalidDataException)
+            {
+                return null;
+            }
         });
     }
 
@@ -383,7 +456,7 @@ internal sealed class ColorGlyphs
 
     private static Image? ReadImage(byte[] data, int offset, int length)
     {
-        if (length <= 0 || offset < 0 || offset + length > data.Length)
+        if (length <= 0 || offset < 0 || (long)offset + length > data.Length)
             return null;
 
         try

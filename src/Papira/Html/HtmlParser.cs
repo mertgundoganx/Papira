@@ -287,6 +287,11 @@ internal static class HtmlParser
         var start = i;
         var closing = "</" + tag;
         var end = html.IndexOf(closing, i, StringComparison.OrdinalIgnoreCase);
+
+        // Only the element's own close tag ends it: "</styled" is text inside a <style>, not its end.
+        while (end >= 0 && end + closing.Length < html.Length && !EndsName(html[end + closing.Length]))
+            end = html.IndexOf(closing, end + closing.Length, StringComparison.OrdinalIgnoreCase);
+
         if (end < 0)
         {
             i = html.Length;
@@ -295,6 +300,8 @@ internal static class HtmlParser
 
         i = SkipToEnd(html, end);
         return html[start..end];
+
+        static bool EndsName(char c) => c is '>' or '/' || char.IsWhiteSpace(c);
     }
 
     /// <summary>Closes the elements a start tag ends by itself, such as one list item before the next.</summary>
@@ -339,6 +346,12 @@ internal static class HtmlParser
         ["thinsp"] = " ", ["larr"] = "←", ["rarr"] = "→", ["harr"] = "↔", ["check"] = "✓", ["star"] = "★",
     };
 
+    /// <summary>
+    /// How far a semicolon may stand from its ampersand. The longest name in <see cref="Entities"/> is six
+    /// letters and the longest number, "#x10FFFF", eight characters; this leaves room for leading zeros.
+    /// </summary>
+    private const int MaxReference = 12;
+
     /// <summary>Replaces character references; anything that is not one is left as it stands.</summary>
     public static string Decode(string text)
     {
@@ -351,10 +364,12 @@ internal static class HtmlParser
         while (start >= 0)
         {
             builder.Append(text, index, start - index);
-            var end = text.IndexOf(';', start + 1);
 
-            // A reference is short; an "&" with no semicolon near it is just an ampersand.
-            if (end < 0 || end - start > 12)
+            // A reference is short; an "&" with no semicolon near it is just an ampersand. The semicolon is
+            // only looked for that near, or text with many ampersands and no semicolon would be read over
+            // and over to its end, once for each of them.
+            var end = text.IndexOf(';', start + 1, Math.Min(MaxReference, text.Length - start - 1));
+            if (end < 0)
             {
                 builder.Append('&');
                 index = start + 1;
