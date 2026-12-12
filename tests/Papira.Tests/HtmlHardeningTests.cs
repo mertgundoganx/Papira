@@ -10,6 +10,7 @@ namespace Papira.Tests;
 /// Markup is often a template filled with data from anyone: what it may read from the machine and the
 /// network, and the input that used to end the process.
 /// </summary>
+[Collection(HardeningTestGroup.Name)]
 public sealed class HtmlHardeningTests : IDisposable
 {
     private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("papira-html-");

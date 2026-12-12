@@ -14,6 +14,7 @@ namespace Papira.Tests;
 /// the place of its own; whatever the table does, the font has to load, shape and draw without crashing,
 /// hanging or exhausting memory, and anything it cannot do is reported as an InvalidDataException.
 /// </summary>
+[Collection(HardeningTestGroup.Name)]
 public class FontHardeningTests
 {
     private static byte[] FontFile(string file) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fonts", file));
