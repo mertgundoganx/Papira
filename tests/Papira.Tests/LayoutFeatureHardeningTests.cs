@@ -107,15 +107,25 @@ public class LayoutFeatureHardeningTests
     [Theory]
     [InlineData("display:flex")]
     [InlineData("display:grid")]
+    [InlineData("display:grid;align-items:baseline")]
+    [InlineData("display:inline-grid;align-items:baseline")]
+    [InlineData("display:inline-flex;align-items:baseline")]
+    [InlineData("display:inline-block")]
+    [InlineData("display:table")]
+    [InlineData("display:list-item")]
+    [InlineData("border:1px solid")]
+    [InlineData("float:left")]
     [InlineData("width:fit-content")]
+    [InlineData("width:min-content")]
     [InlineData("padding:1px")]
     public void Markup_nested_as_deep_as_it_may_go_is_laid_out_on_a_small_stack(string style)
     {
         // A stack that overflows ends the process. A thread of the pool on macOS has half a megabyte; this
-        // one has half that, and the markup still comes out.
+        // one has a quarter of that, and the markup still comes out. Laying it out goes deeper than reading
+        // it, and goes deeper still where the frames of a call are larger, as they are on Windows.
         var markup = string.Concat(Enumerable.Repeat($"<div style='{style}'>", 60)) + "ic" + string.Concat(Enumerable.Repeat("</div>", 60));
         PdfInspector? pdf = null;
-        var thread = new Thread(() => pdf = Inspect(Generate(c => c.Html(markup))), 256 * 1024);
+        var thread = new Thread(() => pdf = Inspect(Generate(c => c.Html(markup))), 128 * 1024);
         thread.Start();
         thread.Join();
 

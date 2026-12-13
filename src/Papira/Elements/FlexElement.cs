@@ -751,7 +751,7 @@ internal sealed class FlexElement : Element
 
     // ---- pages ----
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         if (Items.Count == 0)
             return SpacePlan.Empty;
@@ -782,7 +782,7 @@ internal sealed class FlexElement : Element
         };
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (Items.Count == 0)
             return;

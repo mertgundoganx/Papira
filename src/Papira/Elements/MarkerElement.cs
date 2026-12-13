@@ -44,7 +44,7 @@ internal sealed class MarkerElement : ContainerElement
     private TextStyle? _parent;
     private ResolvedTextStyle? _resolved;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         Prepare(context);
         return Child.Measure(available, context);
@@ -71,7 +71,7 @@ internal sealed class MarkerElement : ContainerElement
         Inside.IndentPoints += (((third + 1) / 2) + 1) * Pixel + Resolve(context).Size;
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         Prepare(context);
         using var item = context.Tag("LI", content: false);

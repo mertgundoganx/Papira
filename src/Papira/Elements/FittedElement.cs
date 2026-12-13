@@ -54,7 +54,7 @@ internal abstract class FittedElement : Element
             : new Size(box.Height / ratio, box.Height);
     }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         if (_drawn)
             return SpacePlan.Empty;
@@ -78,7 +78,7 @@ internal abstract class FittedElement : Element
         return SpacePlan.Full(target.Width, target.Height);
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (_drawn)
             return;

@@ -24,7 +24,7 @@ internal sealed class AnchoredElement : ContainerElement
 
     private AnchoredChild[]? _order;
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         // The elements placed against the box are drawn in the order of their z-index, the ones of the same
         // z-index in the order they were written: below zero under what the box holds, the rest over it.
@@ -150,9 +150,9 @@ internal sealed class AnchoredChild : ContainerElement
         context.ShrinkToFit = previous;
     }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) => SpacePlan.Empty;
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) => SpacePlan.Empty;
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
     }
 

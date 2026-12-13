@@ -92,7 +92,7 @@ internal sealed class PaddingElement : ContainerElement
     private Size Inner(Size available, (float Top, float Bottom) edges) =>
         new(Math.Max(0, available.Width - Left - Right), Math.Max(0, available.Height - edges.Top - edges.Bottom));
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         // Padding wider than the space leaves nothing for the content, which overflows rather than
         // moving to a page where it would not fit either.
@@ -118,7 +118,7 @@ internal sealed class PaddingElement : ContainerElement
             : plan;
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var edges = Edges(available, context);
         var afterBreak = context.AfterBreak;
@@ -157,7 +157,7 @@ internal sealed class PaddingElement : ContainerElement
 
 internal sealed class BackgroundElement(Color color) : ContainerElement
 {
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (context.DrawEmptyDecorations || Child.Measure(available, context).HasContent)
             context.Canvas.FillRoundedRectangle(0, 0, available.Width, available.Height, context.CornerRadius, color);
@@ -171,7 +171,7 @@ internal sealed class BackgroundElement(Color color) : ContainerElement
 /// </summary>
 internal sealed class ShadowElement(BoxShadow[] shadows, float radius) : ContainerElement
 {
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (context.DrawEmptyDecorations || Child.Measure(available, context).HasContent)
         {
@@ -189,7 +189,7 @@ internal sealed class BorderElement : ContainerElement
     public float Left, Top, Right, Bottom;
     public Color Color = Colors.Black;
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var hasContent = context.DrawEmptyDecorations || Child.Measure(available, context).HasContent;
         Child.Draw(available, context);
@@ -321,7 +321,7 @@ internal sealed class ConstrainedElement : ContainerElement
         Math.Min(available.Width, limits.Horizontal.Max),
         Math.Min(available.Height, Math.Max(0, limits.Vertical.Max - _used)));
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var limits = Resolve(available, context);
         var wanted = Math.Max(0, limits.Vertical.Min - _used);
@@ -376,7 +376,7 @@ internal sealed class ConstrainedElement : ContainerElement
         return plan with { Width = width, Height = Math.Max(plan.Height, wanted) };
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var limits = Resolve(available, context);
         var wanted = Math.Max(0, limits.Vertical.Min - _used);
@@ -467,7 +467,7 @@ internal sealed class AlignmentElement : ContainerElement
     public HorizontalAlignment? Horizontal;
     public VerticalAlignment? Vertical;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var plan = Child.Measure(available, context);
 
@@ -487,7 +487,7 @@ internal sealed class AlignmentElement : ContainerElement
         _ => 0,
     });
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (context.Floats is not null && Horizontal is HorizontalAlignment.Center or HorizontalAlignment.Right)
         {
@@ -549,7 +549,7 @@ internal sealed class ExtendElement : ContainerElement
 {
     public bool Horizontal, Vertical;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var plan = Child.Measure(available, context);
         if (plan.IsWrap)
@@ -567,7 +567,7 @@ internal sealed class ExtendElement : ContainerElement
 /// </summary>
 internal sealed class OverflowElement(ConstrainedElement box) : ContainerElement
 {
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var plan = Child.Measure(available, context);
         if (Overflowing(plan, available, context) is not { } more)
@@ -577,7 +577,7 @@ internal sealed class OverflowElement(ConstrainedElement box) : ContainerElement
         return SpacePlan.Full(overflow.HasContent ? Math.Min(overflow.Width, available.Width) : 0, available.Height);
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var plan = Child.Measure(available, context);
         Child.Draw(Overflowing(plan, available, context) ?? available, context);
@@ -609,7 +609,7 @@ internal sealed class ShowEntireElement : ContainerElement
     /// </summary>
     public bool Forced { get; set; }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var mark = context.Floats?.Mark() ?? 0;
         var plan = Child.Measure(available, context);
@@ -632,7 +632,7 @@ internal sealed class EnsureSpaceElement(float minHeight) : ContainerElement
 {
     private bool _started;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var mark = context.Floats?.Mark() ?? 0;
         var plan = Child.Measure(available, context);
@@ -650,7 +650,7 @@ internal sealed class EnsureSpaceElement(float minHeight) : ContainerElement
         return plan;
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         _started = true;
         Child.Draw(available, context);
@@ -681,7 +681,7 @@ internal sealed class DefaultTextStyleElement(TextStyle style) : ContainerElemen
         return parent;
     }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var parent = Apply(context);
         try
@@ -694,7 +694,7 @@ internal sealed class DefaultTextStyleElement(TextStyle style) : ContainerElemen
         }
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var parent = Apply(context);
         try
@@ -715,7 +715,7 @@ internal sealed class DefaultTextStyleElement(TextStyle style) : ContainerElemen
 /// </summary>
 internal sealed class DecorationElement : ContainerElement
 {
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var previous = context.Artifact;
         context.Artifact = true;
@@ -729,7 +729,7 @@ internal sealed class DecorationElement : ContainerElement
         }
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var previous = context.Artifact;
         context.Artifact = true;
@@ -748,10 +748,10 @@ internal sealed class PageBreakElement : Element
 {
     private bool _done;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) =>
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) =>
         _done ? SpacePlan.Empty : SpacePlan.Partial(0, 0);
 
-    internal override void Draw(Size available, LayoutContext context) => _done = true;
+    internal override void DrawCore(Size available, LayoutContext context) => _done = true;
 
     internal override void Reset() => _done = false;
 }
@@ -761,7 +761,7 @@ internal sealed class LineElement(bool vertical, float thickness) : Element
     public Color Color = Colors.Black;
     private bool _drawn;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         if (_drawn)
             return SpacePlan.Empty;
@@ -772,7 +772,7 @@ internal sealed class LineElement(bool vertical, float thickness) : Element
         return thickness > available.Height + Size.Epsilon ? SpacePlan.Wrap : SpacePlan.Full(0, thickness);
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (_drawn)
             return;
@@ -801,7 +801,7 @@ internal sealed class ImageElement(Image image) : FittedElement
 /// </summary>
 internal sealed class TaggedElement(string role) : ContainerElement
 {
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         using var tag = context.Tag(role, content: false);
         Child.Draw(available, context);

@@ -11,7 +11,7 @@ internal sealed class ColumnElement : Element
 
     private int _current;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         float height = 0, width = 0;
         var placed = 0;
@@ -43,7 +43,7 @@ internal sealed class ColumnElement : Element
         return placed == 0 ? SpacePlan.Empty : SpacePlan.Full(width, height);
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var canvas = context.Canvas;
         float y = 0;

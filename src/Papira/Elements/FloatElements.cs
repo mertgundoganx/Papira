@@ -353,7 +353,7 @@ internal sealed class FloatElement : ContainerElement
 
     internal int Index;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         // With no floats around — a float is only ever made inside a box that holds them, so this is
         // the fluent use of the element — it is laid out where it stands.
@@ -364,7 +364,7 @@ internal sealed class FloatElement : ContainerElement
         return SpacePlan.Empty;
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (context.Floats is null)
         {
@@ -452,7 +452,7 @@ internal sealed class FloatAreaElement : ContainerElement
     /// <summary>The floats this box carries over to the next page, in the order they were written.</summary>
     private readonly List<FloatElement> _carried = [];
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         if (!HasFloats)
         {
@@ -471,7 +471,7 @@ internal sealed class FloatAreaElement : ContainerElement
         }
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (!HasFloats)
         {
@@ -602,7 +602,7 @@ internal sealed class BesideFloatsElement : ContainerElement
 
     private readonly record struct Fit(float X, float Y, float Width, SpacePlan Plan);
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         if (context.Floats is null)
             return Child.Measure(available, context);
@@ -614,7 +614,7 @@ internal sealed class BesideFloatsElement : ContainerElement
         return fit.Plan with { Width = Math.Min(available.Width, fit.X + fit.Plan.Width), Height = fit.Y + fit.Plan.Height };
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (context.Floats is null)
         {
@@ -696,7 +696,7 @@ internal sealed class ClearanceElement : ContainerElement
     private float Gap(LayoutContext context) =>
         context.Floats is { } space && space.Count > 0 ? Math.Max(0, space.Clearance(Sides, Order) - context.FloatY) : 0;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var gap = Gap(context);
         if (gap <= Size.Epsilon)
@@ -715,7 +715,7 @@ internal sealed class ClearanceElement : ContainerElement
         };
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var gap = Gap(context);
         if (gap <= Size.Epsilon)

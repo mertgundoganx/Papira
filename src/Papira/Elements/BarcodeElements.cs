@@ -14,7 +14,7 @@ internal sealed class QrCodeElement(string data, QrErrorCorrection correction, C
 
     private QrEncoder Code => _code ??= QrEncoder.Encode(data, correction);
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         if (_drawn)
             return SpacePlan.Empty;
@@ -23,7 +23,7 @@ internal sealed class QrCodeElement(string data, QrErrorCorrection correction, C
         return side < 1 ? SpacePlan.Wrap : SpacePlan.Full(side, side);
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (_drawn)
             return;
@@ -71,7 +71,7 @@ internal sealed class BarcodeElement(string value, Color color) : Element
 
     private int TotalModules => Widths.Sum() + 2 * QuietZoneModules;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         if (_drawn)
             return SpacePlan.Empty;
@@ -80,7 +80,7 @@ internal sealed class BarcodeElement(string value, Color color) : Element
         return height < 1 || available.Width < TotalModules * 0.1f ? SpacePlan.Wrap : SpacePlan.Full(available.Width, height);
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (_drawn)
             return;

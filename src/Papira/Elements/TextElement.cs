@@ -2260,7 +2260,7 @@ internal sealed class TextElement : Element
         return width;
     }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         if (Spans.Count == 0 || _done)
             return SpacePlan.Empty;
@@ -2346,7 +2346,7 @@ internal sealed class TextElement : Element
         return top + _lines[^1].Gap + _lines[^1].Ascent;
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (Spans.Count == 0 || _done)
             return;

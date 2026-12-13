@@ -92,7 +92,7 @@ internal sealed class MultiColumnElement : Element
         return (count, Math.Max(0, (room - ((count - 1) * gap)) / count));
     }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var layout = Plan(available, context);
         return layout.Kind switch
@@ -106,7 +106,7 @@ internal sealed class MultiColumnElement : Element
     /// <summary>Where something that stands <paramref name="x"/> from the start of the columns is drawn.</summary>
     private float Across(float x, float width, float room) => RightToLeft ? room - x - width : x;
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var layout = Plan(available, context);
         if (layout.Kind is SpacePlanKind.Empty or SpacePlanKind.Wrap)

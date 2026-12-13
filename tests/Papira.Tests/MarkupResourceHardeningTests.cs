@@ -22,7 +22,7 @@ public sealed class MarkupResourceHardeningTests : IDisposable
 
     private void Write(string name, string text) => File.WriteAllText(Path.Combine(_folder.FullName, name), text);
 
-    private PdfInspector Quickly(string html, bool inFolder = true)
+    private PdfInspector Quickly(string html, bool inFolder = true, TimeSpan? limit = null)
     {
         var watch = Stopwatch.StartNew();
         var pdf = Inspect(Generate(c => c.Html(html, o =>
@@ -31,7 +31,7 @@ public sealed class MarkupResourceHardeningTests : IDisposable
                 o.BaseDirectory(_folder.FullName);
         })));
         watch.Stop();
-        Assert.True(watch.Elapsed < Limit, $"took {watch.Elapsed.TotalSeconds:0.0} s");
+        Assert.True(watch.Elapsed < (limit ?? Limit), $"took {watch.Elapsed.TotalSeconds:0.0} s");
         return pdf;
     }
 
@@ -124,13 +124,29 @@ public sealed class MarkupResourceHardeningTests : IDisposable
     }
 
     [Fact]
+    public void Grids_inside_grids_lined_up_on_their_text_are_laid_out_quickly()
+    {
+        // Each grid asked the one inside it for its baseline twice, so sixty of them took twice as long as
+        // fifty-nine: thirty were already past a minute.
+        var markup = string.Concat(Enumerable.Repeat("<div style='display:grid;align-items:baseline'>", 60)) + "ic" +
+            string.Concat(Enumerable.Repeat("</div>", 60));
+
+        var pdf = Quickly(markup, inFolder: false);
+
+        Assert.Contains("ic", pdf.ExtractText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Columns_inside_columns_inside_columns_of_a_long_document_are_laid_out_quickly()
     {
         // Every height the outer boxes tried laid the inner ones out again, with all their earlier columns:
-        // six thousand paragraphs three boxes deep took close to a minute.
+        // six thousand paragraphs three boxes deep took close to a minute. Laid out once, they still take a
+        // few seconds, more than twice that on a shared build machine, so the bound is a wider one that only
+        // laying them out again and again goes past.
         var paragraphs = string.Concat(Enumerable.Repeat("<p>text text text</p>", 6000));
 
-        var pdf = Quickly($"<style>div {{ columns: 8; column-gap: 1px }}</style><div><div><div>{paragraphs}</div></div></div>", inFolder: false);
+        var pdf = Quickly($"<style>div {{ columns: 8; column-gap: 1px }}</style><div><div><div>{paragraphs}</div></div></div>", inFolder: false,
+            limit: TimeSpan.FromSeconds(30));
 
         // The innermost columns are a point wide, so the words are broken letter by letter.
         Assert.Contains("t", pdf.ExtractText(), StringComparison.Ordinal);

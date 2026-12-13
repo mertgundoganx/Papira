@@ -25,7 +25,7 @@ internal sealed class BoxDecorationElement(BoxPaint paint) : ContainerElement
     /// <summary>The stated size of the box, where it has one: it knows how tall the box is when what it holds does not.</summary>
     public ConstrainedElement? Sizing { get; init; }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var plan = Child.Measure(available, context);
         var painted = context.DrawEmptyDecorations || plan.HasContent;
@@ -147,7 +147,7 @@ internal sealed class BoxDecorationElement(BoxPaint paint) : ContainerElement
 /// </summary>
 internal sealed class TransformElement(Func<Size, Matrix> transform) : ContainerElement
 {
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var canvas = context.Canvas;
         canvas.PushTransform();
@@ -163,7 +163,7 @@ internal sealed class TransformElement(Func<Size, Matrix> transform) : Container
 /// </summary>
 internal sealed class LayerElement(float alpha, string? blend) : ContainerElement
 {
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (alpha >= 1 && blend == null)
         {
@@ -184,7 +184,7 @@ internal sealed class LayerElement(float alpha, string? blend) : ContainerElemen
 /// </summary>
 internal sealed class InvisibleElement : ContainerElement
 {
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var (links, fields) = (context.PageLinks.Count, context.PageFormFields.Count);
         var artifact = context.Artifact;

@@ -14,7 +14,7 @@ internal sealed class ChartElement(ChartModel model) : Element
 
     private bool _drawn;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         if (_drawn)
             return SpacePlan.Empty;
@@ -26,7 +26,7 @@ internal sealed class ChartElement(ChartModel model) : Element
         return SpacePlan.Full(available.Width, value);
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (_drawn)
             return;

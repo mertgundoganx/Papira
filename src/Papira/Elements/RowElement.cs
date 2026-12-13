@@ -75,7 +75,7 @@ internal sealed class RowElement : Element
         return _widths;
     }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var widths = ComputeWidths(available, context);
         float totalWidth = Spacing * Math.Max(0, Items.Count - 1), height = 0;
@@ -108,7 +108,7 @@ internal sealed class RowElement : Element
         return anyPartial ? SpacePlan.Partial(totalWidth, height) : SpacePlan.Full(totalWidth, height);
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var plan = Measure(available, context);
         if (!plan.HasContent)

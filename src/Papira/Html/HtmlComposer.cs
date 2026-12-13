@@ -707,6 +707,14 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
     }
 
     /// <summary>
+    /// <see cref="Fill"/> on a stack of its own. Kept apart from it, so that what the work takes along is only
+    /// gathered up where the stack runs low, not on every call.
+    /// </summary>
+    private MarginRun FillOnFreshStack(IContainer slot, HtmlNode node, HtmlStyle style, HtmlBox box, Dictionary<string, string> declarations,
+        bool inFlow, bool root, bool forced, MarginRun run) =>
+        FreshStack.Run(() => Fill(slot, node, style, box, declarations, inFlow, root, forced, run));
+
+    /// <summary>
     /// Draws the box of an element into the place it was given and lays out what it holds. An element that
     /// others are placed against becomes the box they are placed against while its own content is read.
     /// </summary>
@@ -731,7 +739,7 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
     {
         // Each box of markup nests the boxes inside it a little deeper into the stack.
         if (FreshStack.Needed)
-            return FreshStack.Run(() => Fill(slot, node, style, box, declarations, inFlow, root, forced, run));
+            return FillOnFreshStack(slot, node, style, box, declarations, inFlow, root, forced, run);
 
         box = Contained(box);
         var marks = MarkStart();

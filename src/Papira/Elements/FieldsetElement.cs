@@ -45,7 +45,7 @@ internal sealed class FieldsetElement : ContainerElement
         return (Math.Max(0, (height - BorderTop) / 2), height, width);
     }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var (shift, _, _) = Place(available, context);
         Space.Height = shift;
@@ -56,7 +56,7 @@ internal sealed class FieldsetElement : ContainerElement
         return plan with { Height = plan.Height + shift };
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var (shift, height, width) = Place(available, context);
         Space.Height = shift;
@@ -113,10 +113,10 @@ internal sealed class LegendSpace : Element
 {
     public float Height { get; set; }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) =>
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) =>
         Height > 0 ? Height <= available.Height + Size.Epsilon ? SpacePlan.Full(0, Height) : SpacePlan.Wrap : SpacePlan.Empty;
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
     }
 }

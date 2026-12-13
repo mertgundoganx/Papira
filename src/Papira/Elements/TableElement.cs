@@ -499,7 +499,7 @@ internal sealed partial class TableElement : Element
 
     /// <summary>
     /// Lays out what of the table goes on this page: the caption on the first, the header and the footer on
-    /// every one, and as many rows of the body as fit between them. Nothing is drawn; <see cref="Draw"/>
+    /// every one, and as many rows of the body as fit between them. Nothing is drawn; <see cref="DrawCore"/>
     /// draws what this places.
     /// </summary>
     private Fragment Plan(Size available, LayoutContext context)
@@ -799,7 +799,7 @@ internal sealed partial class TableElement : Element
             cell.Reset();
     }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         if (_done)
             return SpacePlan.Empty;
@@ -819,7 +819,7 @@ internal sealed partial class TableElement : Element
         };
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (_done)
             return;

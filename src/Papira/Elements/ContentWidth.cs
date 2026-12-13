@@ -44,6 +44,11 @@ internal static class ContentWidth
         if (depth > MaxDepth)
             return Max(element, context);
 
+        // The narrowest width is worked out as deep as the tree goes, as a measure is: where the stack runs
+        // low, the rest goes on on a stack of its own.
+        if (FreshStack.Needed)
+            return MinOnFreshStack(element, context, depth);
+
         depth++;
         switch (element)
         {
@@ -117,6 +122,8 @@ internal static class ContentWidth
     }
 
     // Kept out of Min: a lambda there would have every call of Min allocate what it captures, flexible box or not.
+    private static float MinOnFreshStack(Element element, LayoutContext context, int depth) => FreshStack.Run(() => Min(element, context, depth));
+
     private static float FlexMin(FlexElement flex, LayoutContext context, int depth) =>
         flex.MinContentWidth(item => Min(item, context, depth));
 

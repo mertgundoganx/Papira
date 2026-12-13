@@ -1673,7 +1673,7 @@ internal sealed class GridElement : Element
 
     // ---- pages ----
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         if (Items.Count == 0)
             return SpacePlan.Empty;
@@ -1691,7 +1691,7 @@ internal sealed class GridElement : Element
         };
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (Items.Count == 0)
             return;
@@ -2000,11 +2000,14 @@ internal sealed class GridElement : Element
         if (!measured.HasContent)
             return null;
 
+        // The item's own baseline is asked for once: asked twice, a grid inside a grid inside a grid would be
+        // asked twice as often at every level, and markup nested deep would take longer than anyone waits.
+        var baseline = item.FirstBaseline(new Size(width, measured.Height), context);
         var offset = AlignOf(item) == GridAlign.Baseline && plan.RowBaseline.Length > 0
-            ? plan.RowBaseline[_row] - (item.FirstBaseline(new Size(width, measured.Height), context) ?? 0)
+            ? plan.RowBaseline[_row] - (baseline ?? 0)
             : 0;
 
-        return item.FirstBaseline(new Size(width, measured.Height), context) + offset + (_row == 0 ? plan.RowOffset : 0);
+        return baseline + offset + (_row == 0 ? plan.RowOffset : 0);
     }
 
     /// <summary>

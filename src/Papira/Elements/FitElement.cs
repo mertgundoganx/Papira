@@ -37,14 +37,14 @@ internal sealed class FitElement(ContentSizing sizing) : ContainerElement
             : Math.Min(_max.Value, Math.Max(_min.Value, available.Width));
     }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var width = Width(available, context);
         var plan = Child.Measure(new Size(width, available.Height), context);
         return plan.HasContent ? plan with { Width = width } : plan;
     }
 
-    internal override void Draw(Size available, LayoutContext context) =>
+    internal override void DrawCore(Size available, LayoutContext context) =>
         Child.Draw(new Size(Width(available, context), available.Height), context);
 
     internal override float? FirstBaseline(Size available, LayoutContext context) =>

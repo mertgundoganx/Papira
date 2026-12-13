@@ -19,7 +19,7 @@ internal sealed class LinkElement : ContainerElement
 
     public static LinkElement ToSection(string section) => new(null, section);
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         // The link covers the allocated width and the height of the part drawn on this page.
         var plan = Child.Measure(available, context);
@@ -42,7 +42,7 @@ internal abstract class LocationElement : ContainerElement
 
     protected abstract void Record(Destination destination, LayoutContext context);
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (!_recorded && Child.Measure(available, context).HasContent)
         {

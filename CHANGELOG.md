@@ -138,7 +138,8 @@ only grows: code written for any 1.x release builds against this one unchanged.
   `width` or `height` kept the size its attributes gave. Circles and ellipses in SVG started at the top, so
   a dash pattern began in the wrong place.
 - Content nested deep enough to need more stack than the calling thread has — a thread of the pool on macOS
-  has half a megabyte — ended the process; layout now carries on on a thread with a stack of its own.
+  has half a megabyte — ended the process; reading the markup, measuring, drawing and working out how narrow
+  a box can be now carry on on a thread with a stack of its own.
 - An element with `position: absolute` was placed against the outside of the border of the box it belongs
   to; it is now placed against the inside of that border, as CSS says, so a corner ornament or a signature
   row in a bordered frame lands where Chrome puts it.

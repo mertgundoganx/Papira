@@ -871,10 +871,10 @@ internal sealed class PageTurnElement(PageTurn turn, HtmlComposer.Paged? pages) 
 {
     private bool _done;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) =>
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) =>
         _done ? SpacePlan.Empty : SpacePlan.Partial(0, 0);
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         _done = true;
         pages?.Turned(turn);
@@ -888,10 +888,10 @@ internal sealed class RunningMark(HtmlComposer.Paged pages, string name, int occ
 {
     private bool _reached;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) =>
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) =>
         _reached ? SpacePlan.Empty : SpacePlan.Full(0, 0);
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (_reached)
             return;
@@ -908,7 +908,7 @@ internal sealed class StringMark(HtmlComposer.Paged pages, List<(string Name, st
 {
     private bool _reached;
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (!_reached && Child.Measure(available, context).HasContent)
         {
@@ -940,7 +940,7 @@ internal sealed class KeepWithNextElement(Element next) : ContainerElement
 
     private bool _started;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var mark = context.Floats?.Mark() ?? 0;
         var plan = Child.Measure(available, context);
@@ -964,7 +964,7 @@ internal sealed class KeepWithNextElement(Element next) : ContainerElement
         }
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         _started = true;
         Child.Draw(available, context);
@@ -980,9 +980,9 @@ internal sealed class KeepWithNextElement(Element next) : ContainerElement
 /// <summary>Nothing, as large as the room it is given: what a page's background and border are drawn around.</summary>
 internal sealed class FillElement : Element
 {
-    internal override SpacePlan Measure(Size available, LayoutContext context) => SpacePlan.Full(available.Width, available.Height);
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) => SpacePlan.Full(available.Width, available.Height);
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
     }
 }
@@ -992,10 +992,10 @@ internal sealed class SwitchElement : Element
 {
     public Element? Current { get; set; }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) =>
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) =>
         Current?.Measure(available, context) ?? SpacePlan.Empty;
 
-    internal override void Draw(Size available, LayoutContext context) => Current?.Draw(available, context);
+    internal override void DrawCore(Size available, LayoutContext context) => Current?.Draw(available, context);
 
     internal override void Reset() => Current?.Reset();
 }
@@ -1011,10 +1011,10 @@ internal sealed class PageBackdrop(HtmlComposer.Paged pages, float zoom) : Eleme
 
     private bool DrawsFixed => !pages.RootPaints && pages.AnyFixedBelow;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) =>
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) =>
         pages.Current is { } page && (page.Background != null || page.Border != null || pages.Canvas != null || DrawsFixed) ? SpacePlan.Full(available.Width, available.Height) : SpacePlan.Empty;
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (pages.Current is not { } page)
             return;
@@ -1057,9 +1057,9 @@ internal sealed class FixedUnderlay(HtmlComposer.Paged pages, float zoom) : Elem
 {
     private readonly FixedPlane _below = new(pages, zoom, below: true);
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) => SpacePlan.Empty;
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) => SpacePlan.Empty;
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (!pages.AnyFixedBelow)
             return;
@@ -1095,9 +1095,9 @@ internal sealed class FixedPlane : Element
         layer.Assign(new FixedLayer(pages.Fixed, below));
     }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) => SpacePlan.Empty;
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) => SpacePlan.Empty;
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (_pages.Current is not { } page || _pages.Fixed.Count == 0)
             return;
@@ -1123,12 +1123,12 @@ internal sealed class PageFurniture : Element
         _over = new FixedPlane(pages, zoom, below: false);
     }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) =>
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) =>
         _pages.Current is { } page && (_pages.Fixed.Count > 0 || _pages.Boxes(page).Count > 0)
             ? SpacePlan.Full(available.Width, available.Height)
             : SpacePlan.Empty;
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (_pages.Current is not { } page)
             return;
@@ -1148,9 +1148,9 @@ internal sealed class FixedLayer(List<AnchoredChild> children, bool below) : Ele
 {
     private AnchoredChild[]? _order;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) => SpacePlan.Full(available.Width, available.Height);
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) => SpacePlan.Full(available.Width, available.Height);
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         _order ??= AnchoredChild.InPaintOrder(children);
         foreach (var child in _order)
