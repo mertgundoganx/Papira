@@ -143,5 +143,11 @@ internal sealed class SvgDocument
     /// <summary>False for preserveAspectRatio="none", which stretches the drawing to fill its area.</summary>
     public required bool PreserveAspectRatio { get; init; }
 
+    /// <summary>The <c>preserveAspectRatio</c> of the root as written, which places the viewBox in a viewport of another shape.</summary>
+    public string? AspectAlignment { get; init; }
+
+    /// <summary>Whether the viewBox covers the viewport and is cut off at its edges (<c>slice</c>).</summary>
+    public bool Slice => PreserveAspectRatio && AspectAlignment?.Contains("slice", StringComparison.OrdinalIgnoreCase) == true;
+
     public int ShapeCount { get; init; }
 }

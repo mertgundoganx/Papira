@@ -21,6 +21,10 @@ internal readonly record struct Matrix(float A, float B, float C, float D, float
         return new Matrix(cos, sin, -sin, cos, 0, 0);
     }
 
+    /// <summary>A slant by two angles in degrees: across, which leans the vertical edges, and down, as CSS writes <c>skew()</c>.</summary>
+    public static Matrix Skewing(float xDegrees, float yDegrees) =>
+        new(1, MathF.Tan(yDegrees * MathF.PI / 180), MathF.Tan(xDegrees * MathF.PI / 180), 1, 0, 0);
+
     /// <summary>The transform that applies <paramref name="first"/> and then <paramref name="second"/>.</summary>
     public static Matrix Multiply(Matrix first, Matrix second) => new(
         first.A * second.A + first.B * second.C,

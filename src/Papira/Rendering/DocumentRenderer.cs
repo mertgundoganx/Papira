@@ -38,9 +38,12 @@ internal static class DocumentRenderer
         public int ProgramLength { get; set; }
         public byte[] ToUnicode { get; set; } = [];
         public string BaseFont { get; set; } = "";
+
+        /// <summary>Set when another font of the document has the same PostScript name; it keeps their subset names apart.</summary>
+        public string? Distinction { get; set; }
     }
 
-    public static void Render(DocumentDescriptor document, DocumentMetadata metadata, DocumentSettings settings, IReadOnlyList<DocumentAttachment> attachments, Stream output)
+    public static void Render(DocumentDescriptor document, DocumentMetadata metadata, DocumentSettings settings, IReadOnlyList<DocumentAttachment> attachments, ElectronicInvoice? invoice, FontScope fonts, Stream output)
     {
         // One clock reading for the whole file, so the dates of the metadata, the information dictionary
         // and the signature agree to the second.
@@ -55,9 +58,17 @@ internal static class DocumentRenderer
         if (metadata.CreationDate == null)
             metadata = metadata with { CreationDate = now };
 
+        if (invoice != null)
+            (settings, attachments) = WithInvoice(settings, attachments, invoice, metadata.CreationDate);
+
         // The styles are worked out once for both passes, so that the text shaped on the first is not
         // shaped again on the second for want of the very same style.
         var documentStyle = document.Style.InheritFrom(TextStyle.BuiltIn);
+
+        // The fonts of the document travel with its style, which every piece of its text inherits.
+        if (!fonts.IsEmpty)
+            documentStyle = documentStyle with { DocumentFonts = fonts };
+
         var pageStyles = document.Pages.Select(page => page.Style.InheritFrom(documentStyle)).ToArray();
 
         var pages = new List<PageOutput>();
@@ -76,15 +87,41 @@ internal static class DocumentRenderer
         {
             // The signature covers the whole file, so it is written into a buffer, signed and copied.
             using var file = new MemoryStream();
-            var placeholder = Emit(pages, context, metadata, settings, attachments, file, now);
+            var placeholder = Emit(pages, context, metadata, settings, attachments, invoice, file, now);
             SignatureWriter.Sign(file, placeholder!, signature, signature.Date ?? now);
             file.Position = 0;
             file.CopyTo(output);
         }
         else
         {
-            Emit(pages, context, metadata, settings, attachments, output, now);
+            Emit(pages, context, metadata, settings, attachments, invoice, output, now);
         }
+    }
+
+    /// <summary>
+    /// The settings and attachments of an e-invoice: the XML among the attachments, and the file a PDF/A-3
+    /// one, which is the only kind Factur-X accepts. A document that named no standard is made one, as
+    /// asking for an e-invoice is asking for that; one that named another cannot be.
+    /// </summary>
+    private static (DocumentSettings, IReadOnlyList<DocumentAttachment>) WithInvoice(
+        DocumentSettings settings, IReadOnlyList<DocumentAttachment> attachments, ElectronicInvoice invoice, DateTimeOffset? date)
+    {
+        settings = settings.Standard switch
+        {
+            PdfStandard.None => settings with { Standard = PdfStandard.PdfA3b },
+            PdfStandard.PdfA3b or PdfStandard.PdfA3u => settings,
+            _ => throw new InvalidOperationException(
+                $"An e-invoice is a PDF/A-3 file and cannot be written as {settings.Standard}; use PdfStandard.PdfA3b or PdfStandard.PdfA3u."),
+        };
+
+        if (settings.Encryption != null)
+            throw new InvalidOperationException("An e-invoice cannot be encrypted: it is a PDF/A file, and its XML has to be readable by whoever receives it.");
+
+        // Receiving software finds the invoice by its name, so no other attachment may take it.
+        if (attachments.Any(a => string.Equals(a.FileName, invoice.FileName, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"The document has an attachment named {invoice.FileName}, which is the name the e-invoice is embedded under.");
+
+        return (settings, [.. attachments, invoice.ToAttachment(date)]);
     }
 
     private static void ResetAll(DocumentDescriptor document)
@@ -101,7 +138,8 @@ internal static class DocumentRenderer
 
     private static LayoutContext Layout(DocumentDescriptor document, DocumentSettings settings, List<PageOutput> pages, TextStyle[] pageStyles, int totalPages)
     {
-        var canvas = new Canvas(new DocumentResources()) { Tagging = settings.Tagged };
+        var resources = new DocumentResources { UnicodeForEveryGlyph = settings.Standard is PdfStandard.PdfA2u or PdfStandard.PdfA3u };
+        var canvas = new Canvas(resources) { Tagging = settings.Tagged };
         var context = new LayoutContext(canvas)
         {
             TotalPages = totalPages,
@@ -111,13 +149,11 @@ internal static class DocumentRenderer
         {
             var page = document.Pages[index];
             var pageStyle = pageStyles[index];
-            var (width, height) = (page.PageSize.Width, page.PageSize.Height);
-            context.Viewport = new Size(width, height);
-            var contentWidth = width - page.LeftMargin - page.RightMargin;
-            var contentHeight = height - page.TopMargin - page.BottomMargin;
-            if (!(contentWidth > 0 && contentHeight > 0 && float.IsFinite(contentWidth) && float.IsFinite(contentHeight)))
-                throw new DocumentLayoutException("Page margins leave no room for content.");
+            page.Master?.Reset();
 
+            // The content of every page but the first of the run is what ran on from the page before it,
+            // where a browser cuts off the margins that meet the break.
+            var continued = false;
             while (true)
             {
                 if (pages.Count >= settings.MaxPages)
@@ -126,10 +162,45 @@ internal static class DocumentRenderer
                 context.PageNumber = pages.Count + 1;
                 context.DefaultStyle = pageStyle;
 
+                // Most runs keep one size and one set of margins; a run that changes them from page to page
+                // says what this one is to be.
+                var frame = page.Master?.Begin(context) ??
+                    new PageFrame(page.PageSize, page.LeftMargin, page.TopMargin, page.RightMargin, page.BottomMargin, Blank: false);
+                var (width, height) = (frame.Size.Width, frame.Size.Height);
+                var contentWidth = width - frame.Left - frame.Right;
+                var contentHeight = height - frame.Top - frame.Bottom;
+                if (!(contentWidth > 0 && contentHeight > 0 && float.IsFinite(contentWidth) && float.IsFinite(contentHeight)))
+                    throw new DocumentLayoutException("Page margins leave no room for content.");
+
+                // A browser printing a page measures the viewport units against the page inside its margins,
+                // and a document as tall as all of it is that tall.
+                context.Viewport = new Size(contentWidth, contentHeight);
+                context.ContainingHeight = contentHeight;
+
                 page.HeaderSlot.Reset();
                 page.FooterSlot.Reset();
                 page.BackgroundSlot.Reset();
                 page.ForegroundSlot.Reset();
+
+                if (frame.Blank)
+                {
+                    // A page left blank so that what follows starts on the side it asked for still has its
+                    // background and its furniture, but none of the content.
+                    using var blank = new ByteBuffer(16 * 1024);
+                    canvas.BeginPage(blank, width, height);
+                    context.PageLinks.Clear();
+                    context.PageFormFields.Clear();
+                    if (page.BackgroundColor is { } fill)
+                        canvas.FillRectangle(0, 0, width, height, fill);
+
+                    context.Artifact = true;
+                    DrawLayer(page.BackgroundSlot, 0, 0, new Size(width, height), context);
+                    DrawLayer(page.ForegroundSlot, 0, 0, new Size(width, height), context);
+                    context.Artifact = false;
+                    canvas.EndPage();
+                    pages.Add(new PageOutput(frame.Size, blank.Span.ToArray(), [.. context.PageLinks], [.. context.PageFormFields]));
+                    continue;
+                }
 
                 var header = page.HeaderSlot.Measure(new Size(contentWidth, contentHeight), context);
                 if (header.Kind is SpacePlanKind.Wrap or SpacePlanKind.Partial)
@@ -141,6 +212,7 @@ internal static class DocumentRenderer
 
                 var body = new Size(contentWidth, contentHeight - header.Height - footer.Height);
                 context.BodyHeight = body.Height;
+                context.AfterBreak = continued;
                 var content = page.ContentSlot.Measure(body, context);
                 if (content.IsWrap)
                 {
@@ -165,25 +237,30 @@ internal static class DocumentRenderer
                 // Everything but the content of the page is furniture: a reader for the blind skips it.
                 context.Artifact = true;
                 DrawLayer(page.BackgroundSlot, 0, 0, new Size(width, height), context);
-                DrawAt(page.HeaderSlot, page.LeftMargin, page.TopMargin, new Size(contentWidth, header.Height), context);
+                DrawAt(page.HeaderSlot, frame.Left, frame.Top, new Size(contentWidth, header.Height), context);
                 context.Artifact = false;
 
-                DrawAt(page.ContentSlot, page.LeftMargin, page.TopMargin + header.Height, body, context);
+                DrawAt(page.ContentSlot, frame.Left, frame.Top + header.Height, body, context);
+                context.AfterBreak = false;
 
                 context.Artifact = true;
-                DrawAt(page.FooterSlot, page.LeftMargin, page.TopMargin + contentHeight - footer.Height, new Size(contentWidth, footer.Height), context);
+                DrawAt(page.FooterSlot, frame.Left, frame.Top + contentHeight - footer.Height, new Size(contentWidth, footer.Height), context);
                 DrawLayer(page.ForegroundSlot, 0, 0, new Size(width, height), context);
                 context.Artifact = false;
 
                 canvas.EndPage();
                 context.RelaxKeepTogether = false;
-                pages.Add(new PageOutput(page.PageSize, buffer.Span.ToArray(), [.. context.PageLinks], [.. context.PageFormFields]));
+                pages.Add(new PageOutput(frame.Size, buffer.Span.ToArray(), [.. context.PageLinks], [.. context.PageFormFields]));
 
                 if (content.Kind != SpacePlanKind.Partial)
                     break;
 
                 // Nothing left after a trailing page break: don't emit an empty page.
-                if (page.ContentSlot.Measure(body, context).IsEmpty)
+                continued = true;
+                context.AfterBreak = true;
+                var rest = page.ContentSlot.Measure(body, context);
+                context.AfterBreak = false;
+                if (rest.IsEmpty)
                     break;
             }
         }
@@ -204,15 +281,16 @@ internal static class DocumentRenderer
         context.Canvas.Translate(-x, -y);
     }
 
-    private static SignaturePlaceholder? Emit(List<PageOutput> pages, LayoutContext context, DocumentMetadata metadata, DocumentSettings settings, IReadOnlyList<DocumentAttachment> attachments, Stream output, DateTimeOffset now)
+    private static SignaturePlaceholder? Emit(List<PageOutput> pages, LayoutContext context, DocumentMetadata metadata, DocumentSettings settings, IReadOnlyList<DocumentAttachment> attachments, ElectronicInvoice? invoice, Stream output, DateTimeOffset now)
     {
         var resources = context.Canvas.Resources;
         var standard = settings.Standard;
         if (settings.Signature != null && settings.Encryption != null)
             throw new InvalidOperationException("A signed document cannot be encrypted: the signature is written into the file, and encrypting it would break it.");
 
-        if (standard == PdfStandard.PdfA2b && attachments.Count > 0)
-            throw new InvalidOperationException("PDF/A-2b does not allow attachments; use PdfStandard.PdfA3b instead.");
+        var (part, conformance) = Conformance(standard);
+        if (part == 2 && attachments.Count > 0)
+            throw new InvalidOperationException($"PDF/A-2 does not allow attachments; use PdfStandard.PdfA3{conformance} instead.");
         if (standard != PdfStandard.None && settings.Encryption != null)
             throw new InvalidOperationException("PDF/A files cannot be encrypted; archive standards require readable content.");
 
@@ -236,6 +314,16 @@ internal static class DocumentRenderer
         FormWriter.Prepare(formFields, resources);
 
         var fonts = resources.Fonts.Select(f => new FontOutput(f)).ToList();
+
+        // Two different fonts may carry the same PostScript name — one family given to the document and
+        // another of the same name to a piece of its markup, or two versions of one font. A reader may take
+        // two fonts of the same name for one, so the name of each such subset also depends on which it is.
+        foreach (var group in fonts.GroupBy(font => font.Usage.Font.PostScriptName, StringComparer.Ordinal).Where(group => group.Count() > 1))
+        {
+            foreach (var font in group)
+                font.Distinction = font.Usage.Name;
+        }
+
         var images = resources.Images.ToList();
 
         // ---- Parallel stage ----
@@ -374,7 +462,7 @@ internal static class DocumentRenderer
 
         var maskIds = new List<(string Name, int Id)>();
         foreach (var (name, shading, width, height) in resources.SoftMasks)
-            maskIds.Add((name, WriteSoftMask(writer, shading, width, height, level != null)));
+            maskIds.Add((name, WriteSoftMask(writer, shading, width, height, level)));
 
         foreach (var mask in resources.MaskForms)
             maskIds.Add((mask.Name, WriteMaskForm(writer, mask, resourcesId, level)));
@@ -382,6 +470,17 @@ internal static class DocumentRenderer
         var tilingIds = new List<(string Name, int Id)>();
         foreach (var tiling in resources.Tilings)
             tilingIds.Add((tiling.Name, WriteTiling(writer, tiling, resourcesId, level)));
+
+        foreach (var form in resources.Forms)
+            imageIds.Add((form.Name, WriteGroupForm(writer, form, resourcesId, level)));
+
+        foreach (var (name, mesh, mask, width, height) in resources.Meshes)
+        {
+            if (mask)
+                maskIds.Add((name, WriteMeshMask(writer, mesh, width, height, level)));
+            else
+                shadingIds.Add((name, WriteMeshPattern(writer, mesh, gray: false, level)));
+        }
 
         writer.BeginObject(resourcesId);
         o.Ascii("<<");
@@ -401,11 +500,14 @@ internal static class DocumentRenderer
             o.Ascii(">>");
         }
 
-        if (resources.Opacities.Count > 0 || maskIds.Count > 0)
+        if (resources.Opacities.Count > 0 || maskIds.Count > 0 || resources.BlendStates.Count > 0)
         {
             o.Ascii("/ExtGState<<");
             foreach (var (alpha, name) in resources.Opacities)
                 o.Byte((byte)'/').Ascii(name).Ascii("<</ca ").Real(alpha).Ascii("/CA ").Real(alpha).Ascii(">>");
+
+            foreach (var ((alpha, blend), name) in resources.BlendStates)
+                o.Byte((byte)'/').Ascii(name).Ascii("<</ca ").Real(alpha).Ascii("/CA ").Real(alpha).Ascii("/BM/").Ascii(blend).Ascii(">>");
 
             foreach (var (name, id) in maskIds)
                 o.Byte((byte)'/').Ascii(name).Space().Int(id).Ascii(" 0 R");
@@ -444,11 +546,10 @@ internal static class DocumentRenderer
         var outputIntentProfileId = 0;
         if (standard != PdfStandard.None || settings.Tagged)
         {
-            var part = standard switch { PdfStandard.PdfA2b => 2, PdfStandard.PdfA3b => 3, _ => 0 };
             metadataId = writer.ReserveObject();
 
             // The XMP packet stays uncompressed so that tools can read it without parsing the whole file.
-            writer.WriteStream(metadataId, XmpMetadata.Create(metadata, date, part, settings.Tagged),
+            writer.WriteStream(metadataId, XmpMetadata.Create(metadata, date, part, conformance, settings.Tagged, invoice),
                 b => b.Ascii("/Type/Metadata/Subtype/XML"), flateEncoded: false);
         }
 
@@ -586,6 +687,16 @@ internal static class DocumentRenderer
         return invisible;
     }
 
+    /// <summary>The part of PDF/A a standard belongs to (zero for none) and the level of it, as its identifier writes it.</summary>
+    private static (int Part, char Conformance) Conformance(PdfStandard standard) => standard switch
+    {
+        PdfStandard.PdfA2b => (2, 'b'),
+        PdfStandard.PdfA2u => (2, 'u'),
+        PdfStandard.PdfA3b => (3, 'b'),
+        PdfStandard.PdfA3u => (3, 'u'),
+        _ => (0, ' '),
+    };
+
     private static void WriteRawHex(ByteBuffer o, string key, byte[] data)
     {
         o.Ascii(key).Byte((byte)'<');
@@ -624,7 +735,9 @@ internal static class DocumentRenderer
 
         writer.WriteStream(streamId, data, b =>
         {
-            b.Ascii("/Type/EmbeddedFile/Subtype").Name(attachment.MediaType)
+            // PDF/A-3 wants every embedded file to say what it is, and an empty name says nothing.
+            var mediaType = string.IsNullOrWhiteSpace(attachment.MediaType) ? "application/octet-stream" : attachment.MediaType.Trim();
+            b.Ascii("/Type/EmbeddedFile/Subtype").Name(mediaType)
                 .Ascii("/Params<</Size ").Int(attachment.Data.Length).Ascii("/ModDate");
             writer.AsciiString(date);
             b.Ascii(">>");
@@ -634,7 +747,14 @@ internal static class DocumentRenderer
         var o = writer.Out;
         writer.BeginObject(fileSpecId);
         o.Ascii("<</Type/Filespec/F");
-        writer.TextString(attachment.FileName);
+
+        // The F entry is a plain string to most of what reads it — and the name an e-invoice is found by —
+        // so a name in ASCII is written as one; UF carries every name as Unicode.
+        if (attachment.FileName.AsSpan().ContainsAnyExceptInRange((char)0x20, (char)0x7E))
+            writer.TextString(attachment.FileName);
+        else
+            writer.AsciiString(attachment.FileName);
+
         o.Ascii("/UF");
         writer.TextString(attachment.FileName);
         if (!string.IsNullOrEmpty(attachment.Description))
@@ -674,7 +794,7 @@ internal static class DocumentRenderer
     /// in shades of grey — white where the gradient is opaque, black where it is not — which the reader
     /// then reads as the transparency of everything painted while the state is in effect.
     /// </summary>
-    private static int WriteSoftMask(PdfWriter writer, Shading shading, float width, float height, bool compressed)
+    private static int WriteSoftMask(PdfWriter writer, Shading shading, float width, float height, CompressionLevel? level)
     {
         var patternId = writer.ReserveObject();
         var formId = writer.ReserveObject();
@@ -696,13 +816,15 @@ internal static class DocumentRenderer
         using var content = new ByteBuffer(64);
         content.Ascii("/Pattern cs /P0 scn 0 0 ").Real(width).Space().Real(height).Ascii(" re f\n");
 
+        // The form is marked compressed only when it is: a reader cannot inflate plain text.
+        var data = level is { } compression ? PdfWriter.Deflate(content.ToArray(), compression) : content.ToArray();
         writer.WriteStream(
             formId,
-            content.ToArray(),
+            data,
             b => b.Ascii("/Type/XObject/Subtype/Form/FormType 1/BBox[0 0 ").Real(width).Space().Real(height)
                 .Ascii("]/Group<</Type/Group/S/Transparency/CS/DeviceGray/I false/K false>>/Resources<</Pattern<</P0 ")
                 .Int(patternId).Ascii(" 0 R>>>>"),
-            compressed);
+            level != null);
 
         writer.BeginObject(stateId);
         o.Ascii("<</Type/ExtGState/SMask<</Type/Mask/S/Luminosity/BC[0]/G ").Int(formId).Ascii(" 0 R>>>>");
@@ -757,6 +879,133 @@ internal static class DocumentRenderer
         return id;
     }
 
+    /// <summary>
+    /// Writes a group of drawing as a form of its own. The group is isolated: what it holds is put together
+    /// on its own and only then laid onto the page, which is how CSS composes a box with an opacity or a
+    /// blend mode.
+    /// </summary>
+    private static int WriteGroupForm(PdfWriter writer, GroupForm form, int resourcesId, CompressionLevel? level)
+    {
+        var id = writer.ReserveObject();
+        var compressed = level is { } compression ? PdfWriter.Deflate(form.Content, compression) : null;
+
+        writer.WriteStream(
+            id,
+            compressed ?? form.Content,
+            b => b.Ascii("/Type/XObject/Subtype/Form/FormType 1/BBox[")
+                .Real(form.Left).Space().Real(form.Bottom).Space().Real(form.Right).Space().Real(form.Top)
+                .Ascii("]/Group<</Type/Group/S/Transparency/CS/DeviceRGB/I true/K false>>/Resources ")
+                .Int(resourcesId).Ascii(" 0 R"),
+            compressed != null);
+
+        return id;
+    }
+
+    /// <summary>
+    /// Writes a shading of triangles as a pattern: each triangle as three corners of 16-bit coordinates
+    /// within the area they span, and a colour — or, for a mask, a shade of grey for how opaque it is.
+    /// </summary>
+    private static int WriteMeshPattern(PdfWriter writer, MeshShading mesh, bool gray, CompressionLevel? level)
+    {
+        float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+        foreach (var triangle in mesh.Triangles)
+        {
+            foreach (var vertex in (ReadOnlySpan<MeshVertex>)[triangle.A, triangle.B, triangle.C])
+            {
+                minX = Math.Min(minX, vertex.X);
+                minY = Math.Min(minY, vertex.Y);
+                maxX = Math.Max(maxX, vertex.X);
+                maxY = Math.Max(maxY, vertex.Y);
+            }
+        }
+
+        if (maxX <= minX)
+            maxX = minX + 1;
+        if (maxY <= minY)
+            maxY = minY + 1;
+
+        var components = gray ? 1 : 3;
+        var data = new byte[mesh.Triangles.Length * 3 * (5 + components)];
+        var at = 0;
+        foreach (var triangle in mesh.Triangles)
+        {
+            foreach (var vertex in (ReadOnlySpan<MeshVertex>)[triangle.A, triangle.B, triangle.C])
+            {
+                data[at++] = 0;
+                Coordinate((vertex.X - minX) / (maxX - minX));
+                Coordinate((vertex.Y - minY) / (maxY - minY));
+                if (gray)
+                {
+                    data[at++] = (byte)Math.Clamp(MathF.Round(vertex.Alpha * 255), 0, 255);
+                }
+                else
+                {
+                    data[at++] = vertex.Color.R;
+                    data[at++] = vertex.Color.G;
+                    data[at++] = vertex.Color.B;
+                }
+            }
+        }
+
+        // A shading of triangles carries its corners as a stream, so it is an object of its own that the
+        // pattern points at.
+        var shadingId = writer.ReserveObject();
+        var compressed = level is { } compression ? PdfWriter.Deflate(data, compression) : null;
+        writer.WriteStream(
+            shadingId,
+            compressed ?? data,
+            b =>
+            {
+                b.Ascii("/ShadingType 4/ColorSpace/").Ascii(gray ? "DeviceGray" : "DeviceRGB")
+                    .Ascii("/BitsPerCoordinate 16/BitsPerComponent 8/BitsPerFlag 8/Decode[")
+                    .Real(minX).Space().Real(maxX).Space().Real(minY).Space().Real(maxY);
+                for (var i = 0; i < components; i++)
+                    b.Ascii(" 0 1");
+                b.Ascii("]");
+            },
+            compressed != null);
+
+        var id = writer.ReserveObject();
+        var m = mesh.Matrix;
+        writer.BeginObject(id);
+        writer.Out.Ascii("<</Type/Pattern/PatternType 2/Matrix[")
+            .Real(m.A).Space().Real(m.B).Space().Real(m.C).Space().Real(m.D).Space().Real(m.E).Space().Real(m.F)
+            .Ascii("]/Shading ").Int(shadingId).Ascii(" 0 R>>");
+        writer.EndObject();
+        return id;
+
+        void Coordinate(float fraction)
+        {
+            var value = (int)Math.Clamp(MathF.Round(fraction * 65535), 0, 65535);
+            data[at++] = (byte)(value >> 8);
+            data[at++] = (byte)value;
+        }
+    }
+
+    /// <summary>A graphics state whose soft mask is the transparency of a shading of triangles.</summary>
+    private static int WriteMeshMask(PdfWriter writer, MeshShading mesh, float width, float height, CompressionLevel? level)
+    {
+        var patternId = WriteMeshPattern(writer, mesh, gray: true, level);
+        var formId = writer.ReserveObject();
+        var stateId = writer.ReserveObject();
+
+        using var content = new ByteBuffer(64);
+        content.Ascii("/Pattern cs /P0 scn 0 0 ").Real(width).Space().Real(height).Ascii(" re f\n");
+
+        writer.WriteStream(
+            formId,
+            content.ToArray(),
+            b => b.Ascii("/Type/XObject/Subtype/Form/FormType 1/BBox[0 0 ").Real(width).Space().Real(height)
+                .Ascii("]/Group<</Type/Group/S/Transparency/CS/DeviceGray/I false/K false>>/Resources<</Pattern<</P0 ")
+                .Int(patternId).Ascii(" 0 R>>>>"),
+            false);
+
+        writer.BeginObject(stateId);
+        writer.Out.Ascii("<</Type/ExtGState/SMask<</Type/Mask/S/Luminosity/BC[0]/G ").Int(formId).Ascii(" 0 R>>>>");
+        writer.EndObject();
+        return stateId;
+    }
+
     private static void WriteCoordinates(ByteBuffer o, Shading shading)
     {
         if (shading.Radial)
@@ -771,60 +1020,61 @@ internal static class DocumentRenderer
     }
 
     /// <summary>The same stops as the colours, in shades of grey that stand for their transparency.</summary>
-    private static void WriteAlphaFunction(ByteBuffer o, ColorStop[] stops)
+    private static void WriteAlphaFunction(ByteBuffer o, ColorStop[] stops) =>
+        WriteStitched(o, stops, static (o, stop) => o.Real(stop.Alpha));
+
+    private static void WriteStopFunction(ByteBuffer o, ColorStop[] stops) =>
+        WriteStitched(o, stops, static (o, stop) =>
+            o.Real(stop.Color.R / 255.0).Space().Real(stop.Color.G / 255.0).Space().Real(stop.Color.B / 255.0));
+
+    /// <summary>
+    /// The stops as one function: a blend from each stop to the next, stitched at their offsets. Two stops
+    /// at the same offset are a sharp change of colour, which is a blend of no length and is left out —
+    /// PDF asks for the places the blends are stitched at to rise from one to the next.
+    /// </summary>
+    private static void WriteStitched(ByteBuffer o, ColorStop[] stops, Action<ByteBuffer, ColorStop> value)
     {
-        if (stops.Length == 2)
+        var segments = new List<int>(stops.Length);
+        for (var i = 0; i + 1 < stops.Length; i++)
         {
-            WriteSegment(o, stops[0].Alpha, stops[1].Alpha);
+            if (stops[i + 1].Offset - stops[i].Offset > 1e-6f)
+                segments.Add(i);
+        }
+
+        if (segments.Count == 0)
+        {
+            var last = stops[^1];
+            WriteSegment(o, last, last, value);
+            return;
+        }
+
+        if (segments.Count == 1)
+        {
+            WriteSegment(o, stops[segments[0]], stops[segments[0] + 1], value);
             return;
         }
 
         o.Ascii("<</FunctionType 3/Domain[0 1]/Functions[");
-        for (var i = 0; i + 1 < stops.Length; i++)
-            WriteSegment(o, stops[i].Alpha, stops[i + 1].Alpha);
+        foreach (var i in segments)
+            WriteSegment(o, stops[i], stops[i + 1], value);
 
         o.Ascii("]/Bounds[");
-        for (var i = 1; i + 1 < stops.Length; i++)
-            o.Real(stops[i].Offset).Space();
+        for (var k = 1; k < segments.Count; k++)
+            o.Real(stops[segments[k]].Offset).Space();
 
         o.Ascii("]/Encode[");
-        for (var i = 0; i + 1 < stops.Length; i++)
+        for (var k = 0; k < segments.Count; k++)
             o.Ascii("0 1 ");
-
         o.Ascii("]>>");
 
-        static void WriteSegment(ByteBuffer o, float from, float to) =>
-            o.Ascii("<</FunctionType 2/Domain[0 1]/N 1/C0[").Real(from).Ascii("]/C1[").Real(to).Ascii("]>>");
-    }
-
-    private static void WriteStopFunction(ByteBuffer o, ColorStop[] stops)
-    {
-        if (stops.Length == 2)
+        static void WriteSegment(ByteBuffer o, ColorStop from, ColorStop to, Action<ByteBuffer, ColorStop> value)
         {
-            WriteSegment(o, stops[0].Color, stops[1].Color);
-            return;
+            o.Ascii("<</FunctionType 2/Domain[0 1]/N ").Real(from.Exponent).Ascii("/C0[");
+            value(o, from);
+            o.Ascii("]/C1[");
+            value(o, to);
+            o.Ascii("]>>");
         }
-
-        // Several stops: one segment per pair, stitched at the stop offsets.
-        o.Ascii("<</FunctionType 3/Domain[0 1]/Functions[");
-        for (var i = 0; i + 1 < stops.Length; i++)
-            WriteSegment(o, stops[i].Color, stops[i + 1].Color);
-
-        o.Ascii("]/Bounds[");
-        for (var i = 1; i + 1 < stops.Length; i++)
-            o.Real(stops[i].Offset).Space();
-
-        o.Ascii("]/Encode[");
-        for (var i = 0; i + 1 < stops.Length; i++)
-            o.Ascii("0 1 ");
-        o.Ascii("]>>");
-
-        static void WriteSegment(ByteBuffer o, Color from, Color to) =>
-            o.Ascii("<</FunctionType 2/Domain[0 1]/N 1/C0[")
-                .Real(from.R / 255.0).Space().Real(from.G / 255.0).Space().Real(from.B / 255.0)
-                .Ascii("]/C1[")
-                .Real(to.R / 255.0).Space().Real(to.G / 255.0).Space().Real(to.B / 255.0)
-                .Ascii("]>>");
     }
 
     /// <summary>
@@ -1097,6 +1347,8 @@ internal static class DocumentRenderer
             hash = (hash ^ c) * 1099511628211UL;
         foreach (var g in output.Glyphs)
             hash = (hash ^ g) * 1099511628211UL;
+        foreach (var c in output.Distinction ?? string.Empty)
+            hash = (hash ^ c) * 1099511628211UL;
 
         var tag = new char[6];
         for (var i = 0; i < 6; i++)

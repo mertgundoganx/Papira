@@ -24,6 +24,12 @@ internal abstract class Element
     /// has no text to line up on. This is what <c>align-items: baseline</c> lines items up on.
     /// </summary>
     internal virtual float? FirstBaseline(Size available, LayoutContext context) => null;
+
+    /// <summary>
+    /// How far below the top of the element the baseline of its last line of text sits, or null when it has
+    /// no text. An inline-block lines up on this; where an element has no rule of its own, it is the first.
+    /// </summary>
+    internal virtual float? LastBaseline(Size available, LayoutContext context) => FirstBaseline(available, context);
 }
 
 internal sealed class EmptyElement : Element
@@ -53,6 +59,16 @@ internal abstract class ContainerElement : Element, IContainer
         }
     }
 
+    /// <summary>
+    /// Puts <paramref name="wrapper"/> between this element and the child it already has. What a block
+    /// asks of the page break after it may only be known once the block after it has been read.
+    /// </summary>
+    internal void Wrap(ContainerElement wrapper)
+    {
+        wrapper.Child = _child;
+        _child = wrapper;
+    }
+
     internal override SpacePlan Measure(Size available, LayoutContext context) => Child.Measure(available, context);
 
     internal override void Draw(Size available, LayoutContext context) => Child.Draw(available, context);
@@ -60,6 +76,8 @@ internal abstract class ContainerElement : Element, IContainer
     internal override void Reset() => Child.Reset();
 
     internal override float? FirstBaseline(Size available, LayoutContext context) => Child.FirstBaseline(available, context);
+
+    internal override float? LastBaseline(Size available, LayoutContext context) => Child.LastBaseline(available, context);
 
     /// <summary>Draws the child translated by the given offset.</summary>
     protected void DrawChildAt(float x, float y, Size size, LayoutContext context)

@@ -20,29 +20,27 @@ internal static class ShadowPainter
     /// <summary>The widest a shadow's picture may be, in pixels; a large blur is drawn more coarsely.</summary>
     private const int MaximumPixels = 1400;
 
-    public static void Draw(Canvas canvas, Size box, float radius, in BoxShadow shadow)
+    public static void Draw(Canvas canvas, Size box, float radius, in BoxShadow shadow) =>
+        DrawOuter(canvas, 0, 0, box.Width, box.Height, CornerRadii.Uniform(radius).Fit(box.Width, box.Height), shadow);
+
+    /// <summary>Draws a shadow cast outside a box whose corners are rounded each their own way.</summary>
+    public static void DrawOuter(Canvas canvas, float x, float y, float boxWidth, float boxHeight, in CornerRadii radii, in BoxShadow shadow)
     {
-        if (shadow.Alpha <= 0 || box.Width <= 0 || box.Height <= 0)
+        if (shadow.Alpha <= 0 || boxWidth <= 0 || boxHeight <= 0)
             return;
 
         // The shape the shadow is cast by: the box, grown by the spread and moved by the offset.
-        var left = shadow.OffsetX - shadow.Spread;
-        var top = shadow.OffsetY - shadow.Spread;
-        var width = box.Width + (2 * shadow.Spread);
-        var height = box.Height + (2 * shadow.Spread);
+        var left = x + shadow.OffsetX - shadow.Spread;
+        var top = y + shadow.OffsetY - shadow.Spread;
+        var width = boxWidth + (2 * shadow.Spread);
+        var height = boxHeight + (2 * shadow.Spread);
         if (width <= 0 || height <= 0)
             return;
 
-        var shapeRadius = Math.Max(0, radius + shadow.Spread);
+        var shape = radii.Outset(shadow.Spread).Fit(width, height);
         if (shadow.Blur <= 0.05f)
         {
-            if (shadow.Alpha < 1)
-                canvas.BeginOpacityGroup(shadow.Alpha);
-
-            canvas.FillRoundedRectangle(left, top, width, height, shapeRadius, shadow.Color);
-            if (shadow.Alpha < 1)
-                canvas.EndGroup();
-
+            canvas.FillRectangle(left, top, width, height, shape, shadow.Color, shadow.Alpha);
             return;
         }
 
@@ -54,7 +52,7 @@ internal static class ShadowPainter
         if (pixels.Item1 <= 0 || pixels.Item2 <= 0)
             return;
 
-        var samples = Blurred(pixels.Item1, pixels.Item2, scale, margin, width, height, shapeRadius, shadow.Blur / 2, shadow.Alpha);
+        var samples = Blurred(pixels.Item1, pixels.Item2, scale, margin, width, height, shape, shadow.Blur / 2, shadow.Alpha, inverted: false);
         canvas.DrawShadow(
             Image.FromGrey(samples, pixels.Item1, pixels.Item2),
             left - margin,
@@ -62,6 +60,67 @@ internal static class ShadowPainter
             area.Width,
             area.Height,
             shadow.Color);
+    }
+
+    /// <summary>
+    /// Draws a shadow cast inside a box (<c>inset</c>), over its padding box: everywhere but a hole the
+    /// shape of the padding box, moved by the offset and shrunk by the spread, whose edge is blurred.
+    /// The caller clips to the padding box.
+    /// </summary>
+    public static void DrawInset(Canvas canvas, float x, float y, float boxWidth, float boxHeight, in CornerRadii radii, BoxShadow shadow)
+    {
+        if (shadow.Alpha <= 0 || boxWidth <= 0 || boxHeight <= 0)
+            return;
+
+        var holeX = x + shadow.OffsetX + shadow.Spread;
+        var holeY = y + shadow.OffsetY + shadow.Spread;
+        var holeWidth = boxWidth - (2 * shadow.Spread);
+        var holeHeight = boxHeight - (2 * shadow.Spread);
+        var hole = radii.Inset(shadow.Spread, shadow.Spread, shadow.Spread, shadow.Spread);
+
+        // Far enough beyond the box that the clip, not the shape, makes the outer edge.
+        var reach = MathF.Abs(shadow.OffsetX) + MathF.Abs(shadow.OffsetY) + shadow.Blur * 2 + 1;
+        var (outerX, outerY, outerWidth, outerHeight) = (x - reach, y - reach, boxWidth + (2 * reach), boxHeight + (2 * reach));
+
+        if (holeWidth <= 0 || holeHeight <= 0)
+        {
+            canvas.FillRectangle(outerX, outerY, outerWidth, outerHeight, default, shadow.Color, shadow.Alpha);
+            return;
+        }
+
+        if (shadow.Blur <= 0.05f)
+        {
+            FillAround(holeX, holeY, holeWidth, holeHeight, hole);
+            return;
+        }
+
+        // The softness is a picture over the hole and a little around it; beyond it the shadow is solid.
+        var margin = shadow.Blur * 1.5f;
+        var area = new Size(holeWidth + (2 * margin), holeHeight + (2 * margin));
+        var scale = Resolution(shadow.Blur, area);
+        var pixels = ((int)MathF.Ceiling(area.Width * scale), (int)MathF.Ceiling(area.Height * scale));
+        if (pixels.Item1 <= 0 || pixels.Item2 <= 0)
+            return;
+
+        var (pictureX, pictureY) = (holeX - margin, holeY - margin);
+        FillAround(pictureX, pictureY, area.Width, area.Height, default);
+
+        var samples = Blurred(pixels.Item1, pixels.Item2, scale, margin, holeWidth, holeHeight, hole, shadow.Blur / 2, shadow.Alpha, inverted: true);
+        canvas.DrawShadow(Image.FromGrey(samples, pixels.Item1, pixels.Item2), pictureX, pictureY, area.Width, area.Height, shadow.Color);
+
+        void FillAround(float left, float top, float width, float height, in CornerRadii corners)
+        {
+            if (shadow.Alpha < 1)
+                canvas.BeginOpacityGroup(shadow.Alpha);
+
+            canvas.BeginPath(shadow.Color, null, 0);
+            canvas.RectanglePath(outerX, outerY, outerWidth, outerHeight, default);
+            canvas.RectanglePath(left, top, width, height, corners);
+            canvas.EndPath(fill: true, stroke: false, evenOdd: true);
+
+            if (shadow.Alpha < 1)
+                canvas.EndGroup();
+        }
     }
 
     /// <summary>
@@ -87,21 +146,33 @@ internal static class ShadowPainter
         float margin,
         float width,
         float height,
-        float radius,
+        in CornerRadii radii,
         float sigma,
-        float alpha)
+        float alpha,
+        bool inverted)
     {
         var coverage = new float[columns * rows];
         var (left, top) = (margin * scale, margin * scale);
         var (right, bottom) = (left + (width * scale), top + (height * scale));
-        var corner = radius * scale;
+
+        // Each corner is drawn as a circle of about the size of its ellipse, which is all a blur shows.
+        var corners = (
+            TopLeft: (radii.TopLeftX + radii.TopLeftY) / 2 * scale,
+            TopRight: (radii.TopRightX + radii.TopRightY) / 2 * scale,
+            BottomRight: (radii.BottomRightX + radii.BottomRightY) / 2 * scale,
+            BottomLeft: (radii.BottomLeftX + radii.BottomLeftY) / 2 * scale);
+        var (middleX, middleY) = ((left + right) / 2, (top + bottom) / 2);
 
         for (var row = 0; row < rows; row++)
         {
             for (var column = 0; column < columns; column++)
             {
                 // How far outside the shape the middle of this pixel lies; one pixel of it is the edge.
-                var distance = Distance(column + 0.5f, row + 0.5f, left, top, right, bottom, corner);
+                var (px, py) = (column + 0.5f, row + 0.5f);
+                var corner = py < middleY
+                    ? (px < middleX ? corners.TopLeft : corners.TopRight)
+                    : (px < middleX ? corners.BottomLeft : corners.BottomRight);
+                var distance = Distance(px, py, left, top, right, bottom, corner);
                 coverage[(row * columns) + column] = Math.Clamp(0.5f - distance, 0, 1);
             }
         }
@@ -116,7 +187,10 @@ internal static class ShadowPainter
 
         var samples = new byte[coverage.Length];
         for (var i = 0; i < samples.Length; i++)
-            samples[i] = (byte)Math.Clamp(MathF.Round(coverage[i] * alpha * 255), 0, 255);
+        {
+            var covered = inverted ? 1 - coverage[i] : coverage[i];
+            samples[i] = (byte)Math.Clamp(MathF.Round(covered * alpha * 255), 0, 255);
+        }
 
         return samples;
     }

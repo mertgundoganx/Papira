@@ -81,4 +81,7 @@ internal readonly record struct SvgStyle
     public Color CurrentColor { get; init; }
 
     public bool Hidden { get; init; }
+
+    /// <summary>The font a group gave the text inside it; none where no group said.</summary>
+    public SvgParser.TextProperties? Text { get; init; }
 }

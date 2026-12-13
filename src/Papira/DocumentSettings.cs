@@ -27,6 +27,16 @@ public enum PdfStandard
 
     /// <summary>PDF/A-3b: like PDF/A-2b but allows attachments of any type, e.g. an e-invoice XML.</summary>
     PdfA3b,
+
+    /// <summary>
+    /// PDF/A-2u: PDF/A-2b with the promise that the text of every page can be read back as Unicode, so
+    /// that it can be searched and copied. Papira maps every glyph it draws to the text it stands for,
+    /// so this costs nothing over <see cref="PdfA2b"/>.
+    /// </summary>
+    PdfA2u,
+
+    /// <summary>PDF/A-3u: PDF/A-3b with the promise of <see cref="PdfA2u"/> that all text reads back as Unicode.</summary>
+    PdfA3u,
 }
 
 /// <summary>
@@ -37,7 +47,7 @@ public sealed record DocumentSettings
 {
     /// <summary>
     /// Archive standard to produce. PDF/A files embed an sRGB colour profile and XMP metadata, and cannot be encrypted.
-    /// Attachments require <see cref="PdfStandard.PdfA3b"/>.
+    /// Attachments require <see cref="PdfStandard.PdfA3b"/> or <see cref="PdfStandard.PdfA3u"/>.
     /// </summary>
     public PdfStandard Standard { get; init; } = PdfStandard.None;
 

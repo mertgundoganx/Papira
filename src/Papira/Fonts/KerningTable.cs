@@ -32,21 +32,29 @@ internal sealed class KerningTable
     [ThreadStatic]
     private static CacheEntry[]? t_cache;
 
-    private struct CacheEntry
+    internal struct CacheEntry
     {
         public KerningTable? Table;
         public uint Pair;
         public int Value;
     }
 
+    /// <summary>
+    /// The pairs this thread used last, for a caller that looks up the pairs of a whole run: reaching a
+    /// variable of the thread costs more than looking a pair up in it.
+    /// </summary>
+    public static CacheEntry[] ThreadCache => t_cache ??= new CacheEntry[1024];
+
     /// <summary>Adjustment of the advance of <paramref name="left"/> when followed by <paramref name="right"/>, in font units.</summary>
-    public int Get(ushort left, ushort right)
+    public int Get(ushort left, ushort right) => _lookups.Length == 0 ? 0 : Get(left, right, ThreadCache);
+
+    /// <summary>As <see cref="Get(ushort, ushort)"/>, with the pairs <see cref="ThreadCache"/> gave.</summary>
+    public int Get(ushort left, ushort right, CacheEntry[] cache)
     {
         if (_lookups.Length == 0)
             return 0;
 
         var pair = ((uint)left << 16) | right;
-        var cache = t_cache ??= new CacheEntry[1024];
         ref var entry = ref cache[(int)((pair * 2654435761u) >> 22)];
         if (ReferenceEquals(entry.Table, this) && entry.Pair == pair)
             return entry.Value;
@@ -127,15 +135,25 @@ internal sealed class KerningTable
         return None;
     }
 
+    /// <summary>
+    /// Reads the pair adjustments of the 'kern' feature. The table is read with the same reader, and under the
+    /// same allowance, as the rest of GPOS: the coverage and class tables subtables share are read once, and
+    /// what reading costs — the arrays it builds, and the walks over every glyph it makes — is counted, so a
+    /// crafted table is refused before it can exhaust memory or time.
+    /// </summary>
     private static KerningTable ReadGpos(byte[] data, int gpos, int length, int glyphCount)
     {
         var end = gpos + length;
         var featureList = gpos + U16(data, gpos + 6);
         var lookupList = gpos + U16(data, gpos + 8);
+        var reader = new LayoutReader(data, glyphCount);
 
-        // Lookups referenced by any 'kern' feature (all scripts and languages).
-        var lookupIndices = new SortedSet<int>();
+        // Lookups referenced by any 'kern' feature (all scripts and languages), marked rather than collected:
+        // features may list the same lookups over and over, and each listing is counted as work.
+        var lookupCount = Math.Min((int)U16(data, lookupList), LayoutTable.MaxLookups);
+        var referenced = new bool[lookupCount];
         var featureCount = U16(data, featureList);
+        reader.Charge(featureCount, 6);
         for (var i = 0; i < featureCount; i++)
         {
             var record = featureList + 2 + i * 6;
@@ -144,22 +162,26 @@ internal sealed class KerningTable
 
             var feature = featureList + U16(data, record + 4);
             var indexCount = U16(data, feature + 2);
+            reader.Charge(indexCount, sizeof(ushort));
             for (var k = 0; k < indexCount; k++)
-                lookupIndices.Add(U16(data, feature + 4 + k * 2));
+            {
+                var index = U16(data, feature + 4 + k * 2);
+                if (index < lookupCount)
+                    referenced[index] = true;
+            }
         }
 
-        var lookupCount = U16(data, lookupList);
         var budget = new Budget();
         var lookups = new List<PairSubtable[]>();
 
-        foreach (var index in lookupIndices)
+        for (var index = 0; index < lookupCount; index++)
         {
-            if (index >= lookupCount)
+            if (!referenced[index])
                 continue;
 
             var lookup = lookupList + U16(data, lookupList + 2 + index * 2);
             var type = U16(data, lookup);
-            var subtableCount = U16(data, lookup + 4);
+            var subtableCount = Math.Min((int)U16(data, lookup + 4), LayoutTable.MaxSubtablesPerLookup);
             var subtables = new List<PairSubtable>();
 
             for (var s = 0; s < subtableCount; s++)
@@ -178,8 +200,8 @@ internal sealed class KerningTable
 
                 PairSubtable? parsed = U16(data, subtable) switch
                 {
-                    1 => ReadPairSets(data, subtable, glyphCount, budget),
-                    2 => ReadClassPairs(data, subtable, glyphCount, budget),
+                    1 => ReadPairSets(reader, subtable, budget),
+                    2 => ReadClassPairs(reader, subtable, budget),
                     _ => null,
                 };
 
@@ -188,16 +210,22 @@ internal sealed class KerningTable
             }
 
             if (subtables.Count > 0)
+            {
+                // Each lookup notes, for every glyph, the first of its subtables that covers it.
+                reader.Charge((long)glyphCount * (subtables.Count + 1), sizeof(short));
                 lookups.Add([.. subtables]);
+            }
         }
 
         return new KerningTable([.. lookups], glyphCount);
     }
 
     /// <summary>PairPos format 1: explicit glyph pairs.</summary>
-    private static PairSetSubtable? ReadPairSets(byte[] data, int subtable, int glyphCount, Budget budget)
+    private static PairSetSubtable? ReadPairSets(LayoutReader reader, int subtable, Budget budget)
     {
-        var coverage = ReadCoverage(data, subtable + U16(data, subtable + 2), glyphCount);
+        var data = reader.Data;
+        var glyphCount = reader.GlyphCount;
+        var coverage = reader.Coverage(subtable + U16(data, subtable + 2));
         var format1 = U16(data, subtable + 4);
         var format2 = U16(data, subtable + 6);
         if ((format1 & 0x0004) == 0)
@@ -208,8 +236,10 @@ internal sealed class KerningTable
         var xAdvance = XAdvanceOffset(format1);
         var pairSetCount = U16(data, subtable + 8);
 
+        // The builder marks the glyphs it covers and indexes their pairs, an entry for every glyph.
+        reader.Charge(coverage.Length + (glyphCount * 2L), sizeof(int));
         var builder = new PairSetSubtable.Builder(glyphCount);
-        for (var glyph = 0; glyph < glyphCount; glyph++)
+        for (var glyph = 0; glyph < coverage.Length; glyph++)
         {
             var index = coverage[glyph];
             if (index < 0 || index >= pairSetCount)
@@ -219,6 +249,7 @@ internal sealed class KerningTable
             var pairSet = subtable + U16(data, subtable + 10 + index * 2);
             var count = U16(data, pairSet);
             budget.Spend(count, MaxPairs);
+            reader.Charge(count, 16);
 
             for (var p = 0; p < count; p++)
             {
@@ -233,19 +264,21 @@ internal sealed class KerningTable
     }
 
     /// <summary>PairPos format 2: adjustments between glyph classes.</summary>
-    private static ClassPairSubtable? ReadClassPairs(byte[] data, int subtable, int glyphCount, Budget budget)
+    private static ClassPairSubtable? ReadClassPairs(LayoutReader reader, int subtable, Budget budget)
     {
-        var coverage = ReadCoverage(data, subtable + U16(data, subtable + 2), glyphCount);
+        var data = reader.Data;
+        var coverage = reader.Coverage(subtable + U16(data, subtable + 2));
         var format1 = U16(data, subtable + 4);
         var format2 = U16(data, subtable + 6);
         if ((format1 & 0x0004) == 0)
             return null;
 
-        var class1 = ReadClassDef(data, subtable + U16(data, subtable + 8), glyphCount);
-        var class2 = ReadClassDef(data, subtable + U16(data, subtable + 10), glyphCount);
+        var class1 = reader.ClassDef(subtable + U16(data, subtable + 8));
+        var class2 = reader.ClassDef(subtable + U16(data, subtable + 10));
         var class1Count = U16(data, subtable + 12);
         var class2Count = U16(data, subtable + 14);
-        budget.Spend(class1Count * class2Count, MaxClassCells);
+        budget.Spend((long)class1Count * class2Count, MaxClassCells);
+        reader.Charge((long)class1Count * class2Count, sizeof(short));
 
         var recordSize = ValueRecordSize(format1) + ValueRecordSize(format2);
         var xAdvance = XAdvanceOffset(format1);
@@ -259,8 +292,9 @@ internal sealed class KerningTable
             }
         }
 
-        var covered = new bool[glyphCount];
-        for (var glyph = 0; glyph < glyphCount; glyph++)
+        reader.Charge(coverage.Length, sizeof(bool));
+        var covered = new bool[coverage.Length];
+        for (var glyph = 0; glyph < coverage.Length; glyph++)
             covered[glyph] = coverage[glyph] >= 0;
 
         return new ClassPairSubtable(covered, class1, class2, matrix, class1Count, class2Count);
@@ -285,7 +319,8 @@ internal sealed class KerningTable
             // Format 0, horizontal, not cross-stream, not minimum values.
             if (coverage >> 8 == 0 && (coverage & 0x0F) == 0x01)
             {
-                var count = U16(data, position + 6);
+                // Only the pairs that lie inside the table are read, whatever the count claims.
+                var count = Math.Min((int)U16(data, position + 6), Math.Max(0, (end - position - 14) / 6));
                 budget.Spend(count, MaxPairs);
                 for (var p = 0; p < count; p++)
                 {
@@ -307,65 +342,6 @@ internal sealed class KerningTable
         }
 
         return builder.Count == 0 ? None : new KerningTable([[builder.Build()]], glyphCount);
-    }
-
-    /// <summary>Coverage index per glyph id, or -1 when the glyph is not covered.</summary>
-    private static int[] ReadCoverage(byte[] data, int coverage, int glyphCount)
-    {
-        var indices = new int[glyphCount];
-        Array.Fill(indices, -1);
-
-        var format = U16(data, coverage);
-        var count = U16(data, coverage + 2);
-        if (format == 1)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                var glyph = U16(data, coverage + 4 + i * 2);
-                if (glyph < glyphCount)
-                    indices[glyph] = i;
-            }
-        }
-        else if (format == 2)
-        {
-            for (var r = 0; r < count; r++)
-            {
-                var record = coverage + 4 + r * 6;
-                int start = U16(data, record), end = U16(data, record + 2), startIndex = U16(data, record + 4);
-                for (var glyph = start; glyph <= end && glyph < glyphCount; glyph++)
-                    indices[glyph] = startIndex + glyph - start;
-            }
-        }
-
-        return indices;
-    }
-
-    /// <summary>Class value per glyph id (0 for glyphs not listed).</summary>
-    private static ushort[] ReadClassDef(byte[] data, int classDef, int glyphCount)
-    {
-        var classes = new ushort[glyphCount];
-        var format = U16(data, classDef);
-        if (format == 1)
-        {
-            var start = U16(data, classDef + 2);
-            var count = U16(data, classDef + 4);
-            for (var i = 0; i < count && start + i < glyphCount; i++)
-                classes[start + i] = U16(data, classDef + 6 + i * 2);
-        }
-        else if (format == 2)
-        {
-            var count = U16(data, classDef + 2);
-            for (var r = 0; r < count; r++)
-            {
-                var record = classDef + 4 + r * 6;
-                int start = U16(data, record), end = U16(data, record + 2);
-                var value = U16(data, record + 4);
-                for (var glyph = start; glyph <= end && glyph < glyphCount; glyph++)
-                    classes[glyph] = value;
-            }
-        }
-
-        return classes;
     }
 
     /// <summary>Each set bit of a ValueFormat adds one 16-bit field (values and device-table offsets alike).</summary>
@@ -477,7 +453,7 @@ internal sealed class KerningTable
 
     private sealed class ClassPairSubtable(bool[] covered, ushort[] class1, ushort[] class2, short[] matrix, int class1Count, int class2Count) : PairSubtable
     {
-        public override bool Covers(int glyph) => covered[glyph];
+        public override bool Covers(int glyph) => glyph < covered.Length && covered[glyph];
 
         public override bool TryGet(ushort left, ushort right, out short value)
         {
@@ -485,8 +461,9 @@ internal sealed class KerningTable
             if (left >= covered.Length || !covered[left])
                 return false;
 
-            // A covered first glyph makes this subtable apply, even when the adjustment is zero.
-            int c1 = class1[left], c2 = right < class2.Length ? class2[right] : 0;
+            // A covered first glyph makes this subtable apply, even when the adjustment is zero. The class
+            // tables end with the last glyph they list; a glyph past the end is in class zero.
+            int c1 = left < class1.Length ? class1[left] : 0, c2 = right < class2.Length ? class2[right] : 0;
             if (c1 < class1Count && c2 < class2Count)
                 value = matrix[c1 * class2Count + c2];
             return true;

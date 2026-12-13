@@ -421,6 +421,157 @@ public class FontHardeningTests
         Assert.Equal(unchecked((short)500_000), buffer[0].YOffset);
     }
 
+    // ---- Kerning -----------------------------------------------------------------------------------
+
+    [Fact]
+    public void Kerning_features_that_list_the_same_lookups_over_and_over_stay_bounded()
+    {
+        // 65,535 'kern' features, each pointing at the bytes of the feature records themselves, which read
+        // as a feature of 29,294 lookups: two billion lookup indices, read once each before.
+        var gpos = new Writer().U32(0x00010000).U16(10).U16(14).U16(12).U16(0).U16(0);
+        gpos.U16(0xFFFF);
+        for (var i = 0; i < 0xFFFF; i++)
+            gpos.U32(TrueTypeFont.Tag("kern")).U16(2);
+
+        var font = TrueTypeFont.Load(WithTables(SourceSans, ("GPOS", gpos.ToArray())));
+
+        var watch = Stopwatch.StartNew();
+        _ = font.Kerning;
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"reading the kerning took {watch.Elapsed}");
+    }
+
+    [Fact]
+    public void Kerning_subtables_that_share_a_huge_coverage_table_are_read_once_and_kept_few()
+    {
+        // 30,000 subtables of one lookup, all the same class kerning subtable, whose coverage lists every
+        // glyph 65,535 times over. Each subtable used to read the coverage afresh, glyph by glyph.
+        const int subtables = 30_000;
+        var gpos = new Writer().U32(0x00010000).U16(10).U16(12).U16(26);
+        gpos.U16(0);
+        gpos.U16(1).U32(TrueTypeFont.Tag("kern")).U16(8);
+        gpos.U16(0).U16(1).U16(0);
+        gpos.U16(1).U16(4);
+
+        var subtable = 6 + subtables * 2;
+        gpos.U16(2).U16(0).U16(subtables);
+        for (var i = 0; i < subtables; i++)
+            gpos.U16(subtable);
+
+        // Class kerning: format 2, coverage at 22, every glyph in class 0, a 1 by 1 grid that takes 50 off.
+        gpos.U16(2).U16(22).U16(0x0004).U16(0).U16(18).U16(18).U16(1).U16(1).U16(unchecked((ushort)-50));
+        gpos.U16(2).U16(0);
+        gpos.U16(2).U16(0xFFFF);
+        for (var i = 0; i < 0xFFFF; i++)
+            gpos.U16(0).U16(0xFFFF).U16(0);
+
+        var font = TrueTypeFont.Load(WithTables(SourceSans, ("GPOS", gpos.ToArray())));
+
+        var watch = Stopwatch.StartNew();
+        var kerning = font.Kerning;
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"reading the kerning took {watch.Elapsed}");
+
+        // The table is still read: the first subtable that covers a pair gives its adjustment.
+        Assert.Equal(-50, kerning.Get(font.GetGlyph('A'), font.GetGlyph('V')));
+    }
+
+    [Fact]
+    public void A_legacy_kerning_table_that_claims_more_pairs_than_it_holds_reads_only_those_it_has()
+    {
+        // Version 0, one horizontal subtable claiming 65,535 pairs, of which one is there.
+        var a = TrueTypeFont.Load(SourceSans).GetGlyph('A');
+        var v = TrueTypeFont.Load(SourceSans).GetGlyph('V');
+        var kern = new Writer().U16(0).U16(1).U16(0).U16(20).U16(0x0001).U16(0xFFFF).U16(0).U16(0).U16(0)
+            .U16(a).U16(v).U16(unchecked((ushort)-80)).ToArray();
+
+        var font = TrueTypeFont.Load(WithTables(SourceSans, ("kern", kern), ("GPOS", [0, 1, 0, 0, 0, 0, 0, 0, 0, 0])));
+
+        Assert.Equal(-80, font.Kerning.Get(a, v));
+    }
+
+    // ---- Growing the run ---------------------------------------------------------------------------
+
+    [Fact]
+    public void A_font_that_keeps_multiplying_its_glyphs_stops_at_a_bounded_length()
+    {
+        // Every glyph runs a rule 64 times that turns an "a" into 64 of them: unbounded, four letters would
+        // become billions of glyphs.
+        var font = TrueTypeFont.Load(SourceSansWith(out var a, out _, out _));
+        var records = Enumerable.Repeat<(int, int)>((0, 1), 64).ToArray();
+        var gsub = Gsub(
+            [0],
+            Lookup(6, ChainContext([CoverageAll()], records)),
+            Lookup(2, Multiple(a, [.. Enumerable.Repeat(a, 64)])));
+        font = TrueTypeFont.Load(WithTables(SourceSans, ("GSUB", gsub)));
+
+        var watch = Stopwatch.StartNew();
+        var glyphs = Shape(font, "aaaa");
+
+        Assert.InRange(glyphs.Length, 64, 256);
+        Assert.All(glyphs, glyph => Assert.Equal(a, glyph));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"shaping took {watch.Elapsed}");
+    }
+
+    [Fact]
+    public void A_run_grows_by_at_most_a_multiple_of_what_went_in()
+    {
+        var buffer = new ShapingBuffer();
+        for (var i = 0; i < 100; i++)
+            buffer.Add(1, i, JoiningForm.Isolated);
+
+        ushort[] many = [.. Enumerable.Repeat((ushort)2, 64)];
+        while (buffer.Expand(0, many))
+        {
+        }
+
+        Assert.True(buffer.Length <= buffer.MaxLength);
+        Assert.True(buffer.Length > buffer.MaxLength - 64);
+        Assert.Equal(800, buffer.MaxLength);
+
+        // Replacing a glyph by one, or by none, never grows the run and is always done.
+        Assert.True(buffer.Expand(0, [3]));
+        Assert.True(buffer.Expand(0, []));
+    }
+
+    // ---- Damaged pictures in colour fonts ----------------------------------------------------------
+
+    [Fact]
+    public void A_colour_glyph_whose_picture_is_damaged_past_its_header_is_drawn_as_an_outline()
+    {
+        // A PNG whose header reads well but whose pixels do not unpack: it used to be taken for a picture
+        // and fail the document when the picture was written.
+        var original = TrueTypeFont.Load(FontFile("PapiraTestColor.ttf"));
+        const int codepoint = 0xE001;
+        var glyph = original.GetGlyph(codepoint);
+        Assert.Equal(ColorGlyphKind.Bitmap, original.Colors.KindOf(glyph));
+
+        var png = new Writer().Bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+            .U32(13).Bytes("IHDR"u8.ToArray()).U32(4).U32(4).U8(8).U8(6).U8(0).U8(0).U8(0).U32(0)
+            .U32(8).Bytes("IDAT"u8.ToArray()).Bytes([0x78, 0x9C, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01]).U32(0)
+            .U32(0).Bytes("IEND"u8.ToArray()).U32(0)
+            .ToArray();
+
+        // One strike; the damaged picture belongs to the glyph, every other glyph has none.
+        var record = new Writer().U16(0).U16(0).U32(TrueTypeFont.Tag("png ")).Bytes(png).ToArray();
+        var sbix = new Writer().U16(1).U16(1).U32(1).U32(12).U16(72).U16(72);
+        var start = 4 + (original.GlyphCount + 1) * 4;
+        for (var i = 0; i <= original.GlyphCount; i++)
+            sbix.U32((uint)(start + (i > glyph ? record.Length : 0)));
+
+        sbix.Bytes(record);
+        var data = WithTables(FontFile("PapiraTestColor.ttf"), ("sbix", sbix.ToArray()));
+        var font = TrueTypeFont.Load(data);
+
+        Assert.Null(font.Colors.Bitmap(glyph));
+        Assert.NotEqual(ColorGlyphKind.Bitmap, font.Colors.KindOf(glyph));
+
+        const string family = "Papira Hardening Damaged Picture";
+        FontManager.RegisterFontWithCustomName(family, data);
+        var text = char.ConvertFromUtf32(codepoint);
+        var pdf = Inspect(Generate(c => c.Text(text).FontFamily(family)));
+
+        Assert.Contains(text, pdf.ExtractText());
+    }
+
     // ---- Building fonts ----------------------------------------------------------------------------
 
     private static ushort[] Shape(TrueTypeFont font, string text)
@@ -445,7 +596,7 @@ public class FontHardeningTests
     /// The font with the given tables in place of its own, or added to them. The crafted tables come last
     /// in the file, so that an offset past their end is past the end of the file too.
     /// </summary>
-    private static byte[] WithTables(byte[] font, params (string Tag, byte[] Data)[] crafted)
+    internal static byte[] WithTables(byte[] font, params (string Tag, byte[] Data)[] crafted)
     {
         var count = BinaryPrimitives.ReadUInt16BigEndian(font.AsSpan(4));
         var tables = new List<(uint Tag, byte[] Data)>();
@@ -653,7 +804,7 @@ public class FontHardeningTests
     }
 
     /// <summary>Writes the big-endian numbers font tables are made of.</summary>
-    private sealed class Writer
+    internal sealed class Writer
     {
         private readonly List<byte> _bytes = [];
 

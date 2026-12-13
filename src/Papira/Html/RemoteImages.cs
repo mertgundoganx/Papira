@@ -20,6 +20,9 @@ internal sealed class RemoteImages
     /// <summary>How style sheets may be fetched, or null where they may not be.</summary>
     public RemotePolicy? Styles { get; set; }
 
+    /// <summary>How the fonts of <c>@font-face</c> rules may be fetched, or null where they may not be.</summary>
+    public RemotePolicy? Fonts { get; set; }
+
     /// <summary>How many redirections are followed before an address is given up on, as a browser gives up.</summary>
     private const int MaxRedirects = 5;
 
@@ -43,13 +46,24 @@ internal sealed class RemoteImages
 
     private readonly Dictionary<string, byte[]?> _images = new(StringComparer.Ordinal);
     private readonly Dictionary<string, byte[]?> _styles = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, byte[]?> _fonts = new(StringComparer.Ordinal);
     private long _totalBytes;
 
     private static HttpClient Create(bool publicOnly)
     {
         // Redirections are followed here rather than by the handler, so that every address on the way is
         // checked, and the timeout is set per request, so that one resource waiting does not hold up the rest.
-        var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
+        // The clients serve every document of the process, whoever wrote it, so they keep nothing between
+        // requests and send nothing of the process's own: a cookie one document's server sets would otherwise
+        // go with the requests of the next, and credentials would go to whichever server asks for them.
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            Credentials = null,
+            DefaultProxyCredentials = null,
+            PreAuthenticate = false,
+        };
         if (publicOnly)
             handler.ConnectCallback = ConnectToPublicAddress;
 
@@ -69,17 +83,25 @@ internal sealed class RemoteImages
     /// <summary>The style sheet fetched for an address, or null where none could be.</summary>
     public byte[]? GetStyle(string source) => _styles.GetValueOrDefault(source);
 
+    /// <summary>The font fetched for an address, or null where none could be.</summary>
+    public byte[]? GetFont(string source) => _fonts.GetValueOrDefault(source);
+
     /// <summary>
     /// Fetches the pictures and style sheets that may be fetched and have not been yet, all at the same
     /// time. A kind that may not be fetched is not asked for at all.
     /// </summary>
-    public void Fetch(IEnumerable<string> images, IEnumerable<string> styles)
+    public void Fetch(IEnumerable<string> images, IEnumerable<string> styles) => Fetch(images, styles, []);
+
+    /// <summary>Fetches pictures, style sheets and fonts, all at the same time; see <see cref="Fetch(IEnumerable{string}, IEnumerable{string})"/>.</summary>
+    public void Fetch(IEnumerable<string> images, IEnumerable<string> styles, IEnumerable<string> fonts)
     {
         var work = new List<(string Source, RemotePolicy Policy, Dictionary<string, byte[]?> Into)>();
         if (Images is { } imagePolicy)
             work.AddRange(Wanted(images, _images).Select(source => (source, imagePolicy, _images)));
         if (Styles is { } stylePolicy)
             work.AddRange(Wanted(styles, _styles).Select(source => (source, stylePolicy, _styles)));
+        if (Fonts is { } fontPolicy)
+            work.AddRange(Wanted(fonts, _fonts).Select(source => (source, fontPolicy, _fonts)));
         if (work.Count == 0)
             return;
 
@@ -249,13 +271,23 @@ internal sealed class RemoteImages
             var bytes = address.GetAddressBytes();
 
             // An IPv4 address carried inside an IPv6 one reaches the IPv4 address: the deprecated compatible
-            // form (::a.b.c.d), NAT64 (64:ff9b::/96) and 6to4 (2002::/16).
+            // form (::a.b.c.d), the translated form (::ffff:0:a.b.c.d), NAT64 (64:ff9b::/96, and the
+            // 64:ff9b:1::/48 of a network's own translator, whose address skips the ninth byte) and 6to4 (2002::/16).
             if (bytes.AsSpan(0, 12).IndexOfAnyExcept((byte)0) < 0)
+                return IsPrivate(new IPAddress(bytes.AsSpan(12, 4)));
+            if (bytes.AsSpan(0, 12).SequenceEqual((ReadOnlySpan<byte>)[0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0]))
                 return IsPrivate(new IPAddress(bytes.AsSpan(12, 4)));
             if (bytes.AsSpan(0, 12).SequenceEqual((ReadOnlySpan<byte>)[0x00, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0]))
                 return IsPrivate(new IPAddress(bytes.AsSpan(12, 4)));
+            if (bytes.AsSpan(0, 6).SequenceEqual((ReadOnlySpan<byte>)[0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01]))
+                return IsPrivate(new IPAddress((ReadOnlySpan<byte>)[bytes[6], bytes[7], bytes[9], bytes[10]]));
             if (bytes[0] == 0x20 && bytes[1] == 0x02)
                 return IsPrivate(new IPAddress(bytes.AsSpan(2, 4)));
+
+            // Teredo (2001::/32) tunnels to an IPv4 client through an IPv4 server, both written into the
+            // address, and either may be anywhere. No site is served from it any more, so it is refused whole.
+            if (bytes.AsSpan(0, 4).SequenceEqual((ReadOnlySpan<byte>)[0x20, 0x01, 0x00, 0x00]))
+                return true;
 
             return (bytes[0] & 0xFE) == 0xFC; // unique local
         }

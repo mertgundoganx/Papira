@@ -1,5 +1,6 @@
 using System.Globalization;
 using Papira.Elements;
+using Papira.Rendering;
 
 namespace Papira;
 
@@ -21,6 +22,56 @@ public sealed class ColumnDescriptor
         Element.Items.Add(slot);
         return slot;
     }
+}
+
+/// <summary>
+/// Content laid out in columns side by side, as a newspaper sets its text: it fills the first column,
+/// carries on at the top of the next, and on the next page after the last. Where the content ends, the
+/// columns are balanced to about the same height, as a browser balances the columns of CSS.
+/// </summary>
+public sealed class MultiColumnDescriptor
+{
+    internal MultiColumnElement Element { get; } = new();
+
+    /// <summary>How many columns there are. Default: 2.</summary>
+    public MultiColumnDescriptor Columns(int count)
+    {
+        if (count < 1)
+            throw new ArgumentOutOfRangeException(nameof(count), count, "A multi-column layout has at least one column.");
+
+        Element.Count = Math.Min(count, MultiColumnElement.MaxColumns);
+        return this;
+    }
+
+    /// <summary>Horizontal space between two columns, in points. Default: 12.</summary>
+    public MultiColumnDescriptor Spacing(float value)
+    {
+        Element.Gap = float.IsFinite(value) ? Math.Max(0, value) : 0;
+        return this;
+    }
+
+    /// <summary>Draws a line of the given thickness down the middle of the space between two columns that both hold something.</summary>
+    public MultiColumnDescriptor Divider(float thickness = 1, Color? color = null)
+    {
+        Element.Rule = new BorderSide(float.IsFinite(thickness) ? Math.Max(0, thickness) : 0, BorderStyle.Solid, color ?? Colors.Black);
+        return this;
+    }
+
+    /// <summary>
+    /// Whether the columns where the content ends are balanced to about the same height (the default), or
+    /// each column is filled before the next one starts.
+    /// </summary>
+    public MultiColumnDescriptor Balance(bool value = true)
+    {
+        Element.Balance = value;
+        return this;
+    }
+
+    /// <summary>
+    /// What flows through the columns. A <see cref="ContainerExtensions.PageBreak"/> inside it moves what
+    /// follows to the top of the next column.
+    /// </summary>
+    public IContainer Content() => Element.Content;
 }
 
 /// <summary>
@@ -144,7 +195,7 @@ public sealed class ListDescriptor
 
         for (var i = 0; i < _items.Count; i++)
         {
-            var marker = new TextElement { Alignment = TextAlignment.Right, Role = "Lbl" };
+            var marker = new TextElement { Alignment = TextAlignment.Right, Role = "Lbl", BesideFloats = false };
             marker.Spans.Add(new TextSpan { Text = _marker(_start + i) });
 
             var markerItem = new RowItem(RowItemKind.Constant, markerWidth) { Child = marker };
@@ -229,8 +280,31 @@ public sealed class TextDescriptor
 
     internal TextDescriptor(TextElement element) => _element = element;
 
-    /// <summary>Keeps the space the text ends with, for text that something is drawn right after.</summary>
-    internal void KeepTrailingSpace() => _element.KeepTrailingSpace = true;
+    /// <summary>The paragraph being written.</summary>
+    internal TextElement Element => _element;
+
+    /// <summary>Writes a float at this place in the text, which the lines then flow around.</summary>
+    internal void Float(FloatElement element) => _element.Spans.Add(new TextSpan { Float = element });
+
+    /// <summary>
+    /// Lays the text out as a browser lays out a block of it: every line at least as tall as a line of
+    /// <paramref name="style"/>, the first indented, the last aligned as it says, and a line that runs past
+    /// the edge cut short with an ellipsis where asked.
+    /// </summary>
+    internal void Paragraph(TextStyle style, (float Points, float Share) indent, TextAlignment? lastLine, bool ellipsis)
+    {
+        _element.ParagraphStyle = style;
+        _element.Strut = true;
+        (_element.IndentPoints, _element.IndentShare) = indent;
+        _element.LastLineAlignment = lastLine;
+        _element.Ellipsis = ellipsis;
+    }
+
+    /// <summary>How many lines a page must hold at least where it breaks the paragraph; see <see cref="TextElement.Orphans"/>.</summary>
+    internal void KeepLines(int orphans, int widows) => (_element.Orphans, _element.Widows) = (orphans, widows);
+
+    /// <summary>Text worked out for the page it is drawn on, as the page number is.</summary>
+    internal TextSpanDescriptor Dynamic(Func<LayoutContext, string> text) => Add(new TextSpan { DynamicText = text });
 
     public TextSpanDescriptor Span(string? text) => Add(new TextSpan { Text = text ?? string.Empty });
 
@@ -320,7 +394,12 @@ public sealed class TextSpanDescriptor
         return this;
     }
 
-    public TextSpanDescriptor Style(TextStyle style) => Update(s => style.InheritFrom(s));
+    // Every span of markup is given its style here, so it is set without a lambda to allocate for it.
+    public TextSpanDescriptor Style(TextStyle style)
+    {
+        _span.Style = style.InheritFrom(_span.Style);
+        return this;
+    }
 
     /// <summary>Sets the font family, with optional fallback families for characters it lacks.</summary>
     public TextSpanDescriptor FontFamily(string family, params string[] fallbacks) => Update(s => s.FontFamily(family, fallbacks));
@@ -338,6 +417,44 @@ public sealed class TextSpanDescriptor
     public TextSpanDescriptor Strikethrough(bool value = true) => Update(s => s.Strikethrough(value));
     public TextSpanDescriptor LineHeight(float factor) => Update(s => s.LineHeight(factor));
     public TextSpanDescriptor LetterSpacing(float points) => Update(s => s.LetterSpacing(points));
+
+    /// <summary>Draws a line over the text; see <see cref="TextStyle.Overline"/>.</summary>
+    public TextSpanDescriptor Overline(bool value = true) => Update(s => s.Overline(value));
+
+    /// <summary>The colour of the lines drawn with the text; see <see cref="TextStyle.DecorationColor"/>.</summary>
+    public TextSpanDescriptor DecorationColor(Color color) => Update(s => s.DecorationColor(color));
+
+    /// <summary>How the lines drawn with the text look; see <see cref="TextStyle.DecorationStyle"/>.</summary>
+    public TextSpanDescriptor DecorationStyle(TextDecorationStyle style) => Update(s => s.DecorationStyle(style));
+
+    /// <summary>How thick the lines drawn with the text are; see <see cref="TextStyle.DecorationThickness"/>.</summary>
+    public TextSpanDescriptor DecorationThickness(float points) => Update(s => s.DecorationThickness(points));
+
+    /// <summary>How far below the baseline the underline starts; see <see cref="TextStyle.UnderlineOffset"/>.</summary>
+    public TextSpanDescriptor UnderlineOffset(float points) => Update(s => s.UnderlineOffset(points));
+
+    /// <summary>Additional space between words; see <see cref="TextStyle.WordSpacing"/>.</summary>
+    public TextSpanDescriptor WordSpacing(float points) => Update(s => s.WordSpacing(points));
+
+    /// <summary>
+    /// Paints <paramref name="color"/> behind the span, as a highlighter does: from the top of its font to
+    /// the bottom, whatever the height of the line, without making the line any taller. A span broken over
+    /// lines is painted on each of them. The colour is drawn as an artifact, so it is not read out.
+    /// </summary>
+    public TextSpanDescriptor BackgroundColor(Color color)
+    {
+        _span.Box = new InlineBox { Paint = new BoxPaint { BackgroundColor = color } };
+        return this;
+    }
+
+    /// <summary>Draws the span as a subscript; see <see cref="TextStyle.Subscript"/>.</summary>
+    public TextSpanDescriptor Subscript() => Update(s => s.Subscript());
+
+    /// <summary>Draws the span as a superscript; see <see cref="TextStyle.Superscript"/>.</summary>
+    public TextSpanDescriptor Superscript() => Update(s => s.Superscript());
+
+    /// <summary>Raises the span off the baseline, or lowers it; see <see cref="TextStyle.BaselineShift"/>.</summary>
+    public TextSpanDescriptor BaselineShift(float points) => Update(s => s.BaselineShift(points));
 
     /// <summary>
     /// Makes this piece of the paragraph open an address when it is clicked. Use

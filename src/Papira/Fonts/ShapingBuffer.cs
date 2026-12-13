@@ -76,9 +76,22 @@ internal struct ShapedGlyph
 /// </summary>
 internal sealed class ShapingBuffer
 {
+    // How far the rules of a font may grow a run. One glyph may become several, and a context rule may run
+    // that rule again on what it made, so a crafted font could otherwise turn a line into millions of
+    // glyphs, each one moving all those after it along. Real fonts decompose a character into a handful of
+    // glyphs at most. As in HarfBuzz the allowance is a multiple of what went in, with a floor for short
+    // runs; it is smaller than HarfBuzz's because a glyph added here moves the rest of the run, and a rule
+    // that would go past it is not applied.
+    private const int MaxGrowthFactor = 8;
+    private const int MinGrowthLimit = 256;
+
     private ShapedGlyph[] _glyphs = new ShapedGlyph[16];
+    private int _added;
 
     public int Length { get; private set; }
+
+    /// <summary>The longest the rules may make the buffer, given how many glyphs were put into it.</summary>
+    public int MaxLength => (int)Math.Min(int.MaxValue, Math.Max((long)_added * MaxGrowthFactor, MinGrowthLimit));
 
     /// <summary>
     /// The features the rules being applied belong to. A glyph only takes part in a rule when it
@@ -111,7 +124,11 @@ internal sealed class ShapingBuffer
 
     public ref ShapedGlyph this[int index] => ref _glyphs[index];
 
-    public void Clear() => Length = 0;
+    public void Clear()
+    {
+        Length = 0;
+        _added = 0;
+    }
 
     public void Add(ushort glyph, int cluster, JoiningForm form, bool invisible = false)
     {
@@ -119,6 +136,7 @@ internal sealed class ShapingBuffer
             Array.Resize(ref _glyphs, _glyphs.Length * 2);
 
         _glyphs[Length++] = new ShapedGlyph { Glyph = glyph, Cluster = cluster, Length = 1, Form = form, Invisible = invisible };
+        _added++;
     }
 
     /// <summary>Adds a glyph that another buffer already shaped, keeping everything known about it.</summary>
@@ -128,6 +146,7 @@ internal sealed class ShapingBuffer
             Array.Resize(ref _glyphs, _glyphs.Length * 2);
 
         _glyphs[Length++] = glyph;
+        _added++;
     }
 
     /// <summary>Puts a glyph in front of the one at <paramref name="index"/>, shifting the rest along.</summary>
@@ -238,25 +257,34 @@ internal sealed class ShapingBuffer
         Length = write;
     }
 
-    /// <summary>Replaces one glyph with several, which all share its cluster.</summary>
-    public void Expand(int index, ReadOnlySpan<ushort> glyphs)
+    /// <summary>
+    /// Replaces one glyph with several, which all share its cluster. Returns false, and changes nothing,
+    /// when that would make the buffer longer than <see cref="MaxLength"/>.
+    /// </summary>
+    public bool Expand(int index, ReadOnlySpan<ushort> glyphs)
     {
         // A position past the end can only come from a rule that lost track of the buffer it changed.
         if ((uint)index >= (uint)Length)
-            return;
+            return false;
 
         if (glyphs.Length == 0)
         {
             Remove(index, 1);
-            return;
+            return true;
         }
 
         var extra = glyphs.Length - 1;
-        if (Length + extra > _glyphs.Length)
-            Array.Resize(ref _glyphs, Math.Max(_glyphs.Length * 2, Length + extra));
+        if ((long)Length + extra > MaxLength)
+            return false;
 
-        Array.Copy(_glyphs, index + 1, _glyphs, index + 1 + extra, Length - index - 1);
-        Length += extra;
+        if (extra > 0)
+        {
+            if (Length + extra > _glyphs.Length)
+                Array.Resize(ref _glyphs, Math.Max(_glyphs.Length * 2, Length + extra));
+
+            Array.Copy(_glyphs, index + 1, _glyphs, index + 1 + extra, Length - index - 1);
+            Length += extra;
+        }
 
         var template = _glyphs[index];
         template.Substituted = true;
@@ -269,6 +297,8 @@ internal sealed class ShapingBuffer
             // Only the first glyph carries the characters; the rest are part of the same cluster.
             _glyphs[index + i].Length = i == 0 ? template.Length : (ushort)0;
         }
+
+        return true;
     }
 
     private void Remove(int index, int count)

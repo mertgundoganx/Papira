@@ -22,6 +22,29 @@ public class RegressionTests
     // ---- Layout ----------------------------------------------------------------------------------
 
     [Fact]
+    public void Padding_around_nothing_does_not_hide_what_follows_it()
+    {
+        // The empty padding is taller than the text after it. The column measured it as nothing, but it
+        // asked for a page of its own when drawn in the room the text needed, and everything after it
+        // was lost.
+        var pdf = Inspect(Generate(c => c.Column(column => column.Item().Column(inner =>
+        {
+            inner.Item().Padding(12);
+            inner.Item().Text("after");
+        }))));
+
+        Assert.Contains("after", pdf.ExtractText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Text_after_an_empty_paragraph_in_markup_is_drawn()
+    {
+        var pdf = Inspect(Generate(c => c.Html("<div><p></p><span>after</span></div>")));
+
+        Assert.Contains("after", pdf.ExtractText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Text_in_row_keeps_every_word_when_column_width_changes_between_pages()
     {
         // The auto item finishes on page 1, so the relative item gets wider on later pages.
@@ -417,5 +440,37 @@ public class RegressionTests
             stream.Write(data);
             stream.Write(new byte[4]); // CRC is not verified by the decoder
         }
+    }
+
+    [Fact]
+    public void A_float_in_text_is_drawn_when_the_page_footer_counts_the_pages()
+    {
+        // The footer's page total lays the document out twice; a float written in the text has to start
+        // over the second time, or it is taken as drawn already and left out.
+        const string Html = """
+            <html><head><style>@page { size: A5; margin: 20mm; @bottom-center { content: "Page " counter(page) " of " counter(pages); } }
+            .f { float: left; width: 80px; height: 120px; background: #ccc; margin: 4px; }
+            </style></head><body><div style='display:flow-root'><div class='f'>floated</div>beside</div><p>after</p></body></html>
+            """;
+
+        var text = Inspect(Document.FromHtml(Html).GeneratePdf()).ExtractText();
+
+        Assert.Contains("floated", text, StringComparison.Ordinal);
+        Assert.Contains("Page 1 of 1", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_float_in_balanced_columns_is_drawn()
+    {
+        const string Html = """
+            <html><head><style>@page { size: A5; margin: 20mm; }
+            .f { float: left; width: 80px; height: 120px; background: #ccc; margin: 4px; }
+            </style></head><body><div style='columns:2'><div class='f'>floated</div>beside</div><p>after</p></body></html>
+            """;
+
+        var text = Inspect(Document.FromHtml(Html).GeneratePdf()).ExtractText();
+
+        Assert.Contains("floated", text, StringComparison.Ordinal);
+        Assert.Contains("beside", text, StringComparison.Ordinal);
     }
 }

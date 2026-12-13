@@ -51,6 +51,21 @@ internal sealed class TrueTypeFont
     public short StrikeoutPosition { get; }
     public short StrikeoutSize { get; }
 
+    /// <summary>How tall the small letters are; half the em where the font does not say.</summary>
+    public short XHeight { get; }
+
+    /// <summary>
+    /// The size of the subscripts and the superscripts the font designs for, and how far below and above
+    /// the baseline they go. Zero where the font does not say.
+    /// </summary>
+    public short SubscriptSize { get; }
+
+    public short SubscriptOffset { get; }
+
+    public short SuperscriptSize { get; }
+
+    public short SuperscriptOffset { get; }
+
     private TrueTypeFont(byte[] data, int faceOffset)
     {
         Data = data;
@@ -89,6 +104,7 @@ internal sealed class TrueTypeFont
         var weight = 400;
         var italic = (macStyle & 2) != 0;
         CapHeight = (short)(Ascender * 0.7);
+        XHeight = (short)(UnitsPerEm / 2);
         StrikeoutSize = (short)(UnitsPerEm / 20);
         StrikeoutPosition = (short)(UnitsPerEm / 4);
 
@@ -99,6 +115,10 @@ internal sealed class TrueTypeFont
             italic |= (fsSelection & 1) != 0;
             StrikeoutSize = I16(data, os2 + 26);
             StrikeoutPosition = I16(data, os2 + 28);
+            SubscriptSize = I16(data, os2 + 12);
+            SubscriptOffset = I16(data, os2 + 16);
+            SuperscriptSize = I16(data, os2 + 20);
+            SuperscriptOffset = I16(data, os2 + 24);
 
             // USE_TYPO_METRICS: the font asks for typographic metrics instead of hhea ones.
             if ((fsSelection & 0x80) != 0)
@@ -110,7 +130,13 @@ internal sealed class TrueTypeFont
 
             var version = U16(data, os2);
             if (version >= 2 && os2Length >= 90)
+            {
                 CapHeight = I16(data, os2 + 88);
+
+                // A font that states no height for its small letters says zero, which no font has.
+                if (I16(data, os2 + 86) > 0)
+                    XHeight = I16(data, os2 + 86);
+            }
         }
 
         UnderlinePosition = (short)(-UnitsPerEm / 10);
@@ -204,9 +230,13 @@ internal sealed class TrueTypeFont
     /// <summary>The coloured versions of glyphs, for emoji fonts; loaded on first use.</summary>
     public ColorGlyphs Colors => _colors.Value;
 
-    /// <summary>Loads every face in a font file (.ttf, or all faces of a .ttc collection).</summary>
+    /// <summary>
+    /// Loads every face in a font file (.ttf or .otf, or all faces of a .ttc collection). A web font (.woff,
+    /// .woff2) is unpacked first; the faces then hold the OpenType file it unpacks to.
+    /// </summary>
     public static IReadOnlyList<TrueTypeFont> LoadAll(byte[] data)
     {
+        data = WoffDecoder.Unwrap(data);
         var offsets = GetFaceOffsets(data);
         var result = new List<TrueTypeFont>(offsets.Length);
         foreach (var offset in offsets)
@@ -226,6 +256,7 @@ internal sealed class TrueTypeFont
 
     public static TrueTypeFont Load(byte[] data, int faceIndex = 0)
     {
+        data = WoffDecoder.Unwrap(data);
         var offsets = GetFaceOffsets(data);
         if ((uint)faceIndex >= (uint)offsets.Length)
             throw new ArgumentOutOfRangeException(nameof(faceIndex), $"Font file has {offsets.Length} face(s).");

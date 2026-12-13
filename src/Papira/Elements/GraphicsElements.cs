@@ -134,41 +134,15 @@ internal sealed class CornerRadiusElement(float radius) : ContainerElement
     }
 }
 
-internal sealed class GradientElement(bool radial, float angleDegrees, Color[] colors) : ContainerElement
+/// <summary>Fills the area with a gradient, behind its content.</summary>
+internal sealed class GradientElement(Gradient gradient) : ContainerElement
 {
     internal override void Draw(Size available, LayoutContext context)
     {
         if (context.DrawEmptyDecorations || Child.Measure(available, context).HasContent)
-        {
-            var shading = Build(available, context.CornerRadius);
-            context.Canvas.FillRectangleWithShading(0, 0, available.Width, available.Height, shading);
-        }
+            gradient.Draw(context.Canvas, 0, 0, available.Width, available.Height);
 
         Child.Draw(available, context);
-    }
-
-    private Shading Build(Size available, float cornerRadius)
-    {
-        var stops = new ColorStop[colors.Length];
-        for (var i = 0; i < colors.Length; i++)
-            stops[i] = new ColorStop(colors.Length == 1 ? 0 : (float)i / (colors.Length - 1), colors[i]);
-
-        if (radial)
-        {
-            var radius = MathF.Sqrt(available.Width * available.Width + available.Height * available.Height) / 2;
-            var (cx, cy) = (available.Width / 2, available.Height / 2);
-            return new Shading(true, cx, cy, 0, cx, cy, radius, stops);
-        }
-
-        // The gradient axis crosses the box through its centre at the given angle (0° = left to right).
-        var radians = angleDegrees * MathF.PI / 180;
-        float dx = MathF.Cos(radians), dy = MathF.Sin(radians);
-        var half = (MathF.Abs(dx) * available.Width + MathF.Abs(dy) * available.Height) / 2;
-        var centerX = available.Width / 2;
-        var centerY = available.Height / 2;
-
-        _ = cornerRadius;
-        return new Shading(false, centerX - dx * half, centerY - dy * half, 0, centerX + dx * half, centerY + dy * half, 0, stops);
     }
 }
 

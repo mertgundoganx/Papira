@@ -27,8 +27,7 @@ internal sealed class LinkElement : ContainerElement
 
         if (plan.HasContent)
         {
-            var (left, top) = context.Canvas.ToPdf(0, 0);
-            var (right, bottom) = context.Canvas.ToPdf(available.Width, Math.Min(plan.Height, available.Height));
+            var (left, bottom, right, top) = context.Canvas.BoundsOnPage(0, 0, available.Width, Math.Min(plan.Height, available.Height));
             context.PageLinks.Add(new LinkArea(left, bottom, right, top, _uri, _section) { Structure = context.CurrentStructure });
         }
 

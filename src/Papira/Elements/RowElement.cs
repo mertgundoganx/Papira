@@ -57,6 +57,8 @@ internal sealed class RowElement : Element
             if (Items[i].Kind != RowItemKind.Auto)
                 continue;
 
+            // Where the item stands is not known until every width is: it is measured clear of the floats.
+            using var hidden = context.HideFloats();
             var plan = Items[i].Measure(new Size(Math.Max(0, available.Width - fixedWidth), available.Height), context);
             _autoPlans[i] = plan;
             _widths[i] = plan.HasContent ? plan.Width : 0;
@@ -79,12 +81,14 @@ internal sealed class RowElement : Element
         float totalWidth = Spacing * Math.Max(0, Items.Count - 1), height = 0;
         bool anyContent = false, anyPartial = false;
 
+        float x = 0;
         for (var i = 0; i < Items.Count; i++)
         {
             totalWidth += widths[i];
             var plan = Items[i].Kind == RowItemKind.Auto
                 ? _autoPlans[i]
-                : Items[i].Measure(new Size(widths[i], available.Height), context);
+                : MeasureAt(Items[i], new Size(widths[i], available.Height), x, context);
+            x += widths[i] + Spacing;
             if (plan.IsWrap)
                 return SpacePlan.Wrap;
             if (plan.IsEmpty)
@@ -118,6 +122,7 @@ internal sealed class RowElement : Element
         {
             var size = new Size(widths[i], plan.Height);
             var item = Items[i];
+            using var offset = context.Offset(x, 0);
             var finished = !item.Measure(size, context).HasContent;
 
             var previous = context.DrawEmptyDecorations;
@@ -129,6 +134,16 @@ internal sealed class RowElement : Element
 
             x += widths[i] + Spacing;
         }
+    }
+
+    /// <summary>Measures an item where it stands in the row, which is where the floats around it are.</summary>
+    private static SpacePlan MeasureAt(Element item, Size size, float x, LayoutContext context)
+    {
+        if (context.Floats is null)
+            return item.Measure(size, context);
+
+        using var offset = context.Offset(x, 0);
+        return item.Measure(size, context);
     }
 
     internal override float? FirstBaseline(Size available, LayoutContext context)

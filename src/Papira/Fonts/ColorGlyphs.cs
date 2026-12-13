@@ -283,6 +283,7 @@ internal sealed class ColorGlyphs
         // The largest strike gives the best picture at any size.
         strikes.Sort((left, right) => right.Ppem.CompareTo(left.Ppem));
         var cache = new ConcurrentDictionary<ushort, BitmapGlyph?>();
+        var pictures = new Pictures(data);
 
         var tableEnd = (long)sbix + length;
         return glyph => cache.GetOrAdd(glyph, key =>
@@ -314,7 +315,7 @@ internal sealed class ColorGlyphs
                     if (U32(data, picture + 4) != Tag("png "))
                         continue;
 
-                    var image = ReadImage(data, picture + 8, (int)(end - start - 8));
+                    var image = pictures.Read(picture + 8, (int)(end - start - 8));
                     if (image == null)
                         continue;
 
@@ -359,6 +360,7 @@ internal sealed class ColorGlyphs
         // The largest strike gives the best picture at any size.
         sizes.Sort((left, right) => right.Ppem.CompareTo(left.Ppem));
         var cache = new ConcurrentDictionary<ushort, BitmapGlyph?>();
+        var pictures = new Pictures(data);
 
         return glyph => cache.GetOrAdd(glyph, key =>
         {
@@ -383,7 +385,7 @@ internal sealed class ColorGlyphs
                     if (offset < 0 || record + length > (long)cbdt + cbdtLength)
                         continue;
 
-                    var image = ReadImage(data, (int)record + header + 4, length - header - 4);
+                    var image = pictures.Read((int)record + header + 4, length - header - 4);
                     if (image == null)
                         continue;
 
@@ -454,6 +456,18 @@ internal sealed class ColorGlyphs
         return false;
     }
 
+    /// <summary>
+    /// The pictures of a font's bitmap glyphs, each decoded once. Any number of glyphs may point at the same
+    /// picture — a font may send every glyph to one large one — and each would otherwise decode it again.
+    /// </summary>
+    private sealed class Pictures(byte[] data)
+    {
+        private readonly ConcurrentDictionary<(int Offset, int Length), Lazy<Image?>> _read = new();
+
+        public Image? Read(int offset, int length) =>
+            _read.GetOrAdd((offset, length), key => new Lazy<Image?>(() => ReadImage(data, key.Offset, key.Length))).Value;
+    }
+
     private static Image? ReadImage(byte[] data, int offset, int length)
     {
         if (length <= 0 || offset < 0 || (long)offset + length > data.Length)
@@ -461,7 +475,14 @@ internal sealed class ColorGlyphs
 
         try
         {
-            return Image.FromBytes(data.AsSpan(offset, length).ToArray());
+            var image = Image.FromBytes(data.AsSpan(offset, length).ToArray());
+
+            // Opening a picture only reads its header; its pixels are decoded while the document is written,
+            // where a damaged one would stop the whole document. They are decoded here instead, once for the
+            // glyph, so that a picture damaged past its header leaves the glyph to its outline like any other
+            // broken record.
+            _ = image.Encoded;
+            return image;
         }
         catch (Exception e) when (e is InvalidDataException or NotSupportedException)
         {

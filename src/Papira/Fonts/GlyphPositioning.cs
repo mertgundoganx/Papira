@@ -24,6 +24,16 @@ internal sealed class GlyphPositioning : LayoutTable
         [Tag("curs"), Tag("kern"), Tag("dist"), Tag("mark"), Tag("mkmk"), Tag("abvm"), Tag("blwm")],
     ];
 
+    /// <summary>
+    /// The same without the spacing of pairs, for text that asks for its letters not to be kerned. Only
+    /// <c>kern</c> goes: <c>font-kerning</c> covers no more, and scripts such as Tamil need <c>dist</c> to be
+    /// set right at all.
+    /// </summary>
+    private static readonly uint[][] StagesWithoutKerning =
+    [
+        [Tag("curs"), Tag("dist"), Tag("mark"), Tag("mkmk"), Tag("abvm"), Tag("blwm")],
+    ];
+
     public static readonly GlyphPositioning None = new([], [], new GlyphDefinitions([], [], []));
 
     private GlyphPositioning(LayoutLookup?[] lookups, Dictionary<long, int[]> features, GlyphDefinitions definitions)
@@ -59,9 +69,9 @@ internal sealed class GlyphPositioning : LayoutTable
     /// Positions the glyphs of a run. Attachments are recorded while the lookups run and resolved
     /// afterwards, because a mark on a mark only knows where it goes once the mark below it does.
     /// </summary>
-    public void Apply(uint script, ShapingBuffer buffer, bool rightToLeft)
+    public void Apply(uint script, ShapingBuffer buffer, bool rightToLeft, bool kerning = true)
     {
-        RunStages(script, Stages, buffer);
+        RunStages(script, kerning ? Stages : StagesWithoutKerning, buffer);
 
         for (var i = 0; i < buffer.Length; i++)
             Propagate(buffer, rightToLeft, i);
@@ -478,6 +488,8 @@ internal sealed class GlyphPositioning : LayoutTable
     /// <summary>Type 1: one glyph is moved, or its advance changed.</summary>
     private sealed class SingleSubtable(int[] coverage, Value[] values) : LayoutSubtable
     {
+        public override int[]? Starts => coverage;
+
         public override int Apply(ILayoutEngine owner, ShapingBuffer buffer, int position, ushort flags, int markSet)
         {
             var index = Index(coverage, buffer[position].Glyph);
@@ -492,6 +504,8 @@ internal sealed class GlyphPositioning : LayoutTable
     /// <summary>Type 2, format 1: pairs listed glyph by glyph.</summary>
     private sealed class PairSubtable(int[] coverage, Pair[][] sets, bool positionsSecond) : LayoutSubtable
     {
+        public override int[]? Starts => coverage;
+
         public override int Apply(ILayoutEngine owner, ShapingBuffer buffer, int position, ushort flags, int markSet)
         {
             var index = Index(coverage, buffer[position].Glyph);
@@ -534,6 +548,8 @@ internal sealed class GlyphPositioning : LayoutTable
         Value[] values,
         bool positionsSecond) : LayoutSubtable
     {
+        public override int[]? Starts => coverage;
+
         public override int Apply(ILayoutEngine owner, ShapingBuffer buffer, int position, ushort flags, int markSet)
         {
             if (Index(coverage, buffer[position].Glyph) < 0)
@@ -560,6 +576,8 @@ internal sealed class GlyphPositioning : LayoutTable
     /// <summary>Type 3: the letters of a joining script are fastened to one another.</summary>
     private sealed class CursiveSubtable(int[] coverage, Anchor[] entries, Anchor[] exits) : LayoutSubtable
     {
+        public override int[]? Starts => coverage;
+
         public override int Apply(ILayoutEngine owner, ShapingBuffer buffer, int position, ushort flags, int markSet)
         {
             var index = Index(coverage, buffer[position].Glyph);
@@ -609,6 +627,8 @@ internal sealed class GlyphPositioning : LayoutTable
     /// <summary>What the mark lookups have in common: fastening a mark to an anchor of another glyph.</summary>
     private abstract class MarkSubtable(int[] markCoverage, MarkRecord[] marks, int[] baseCoverage, int classes) : LayoutSubtable
     {
+        public override int[]? Starts => markCoverage;
+
         protected int MarkIndex(ushort glyph) => Index(markCoverage, glyph);
 
         protected int BaseIndex(ushort glyph) => Index(baseCoverage, glyph);

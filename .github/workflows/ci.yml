@@ -88,6 +88,7 @@ jobs:
           dotnet run -c Release --project samples/Papira.Samples -- invoice
           dotnet run -c Release --project samples/Papira.Samples -- features
           dotnet run -c Release --project samples/Papira.Samples -- archive
+          dotnet run -c Release --project samples/Papira.Samples -- einvoice
           dotnet run -c Release --project samples/Papira.Samples -- accessible
           dotnet run -c Release --project samples/Papira.Samples -- form
           dotnet run -c Release --project samples/Papira.Samples -- html
@@ -121,6 +122,20 @@ jobs:
 
       - name: Validate the archivable invoice against PDF/A-3b
         run: ./verapdf/verapdf -f 3b --format text samples/Papira.Samples/bin/Release/net10.0/output/archive.pdf
+
+      - name: Validate the Factur-X invoice against PDF/A-3u
+        run: ./verapdf/verapdf -f 3u --format text samples/Papira.Samples/bin/Release/net10.0/output/einvoice.pdf
+
+      # Mustang checks what veraPDF does not: the invoice XML against the Factur-X schema and the EN 16931
+      # rules, and the metadata that names it. Its exit code only follows the XML, so every summary is read.
+      - name: Validate the Factur-X invoice with Mustang
+        run: |
+          curl -sL -o mustang.jar https://github.com/ZUGFeRD/mustangproject/releases/download/core-2.27.0/Mustang-CLI-2.27.0.jar
+          echo "731ec37f62048202ca28b0d05c4e66ec96363acd547ae0c39fec1d979a83bb70  mustang.jar" | sha256sum -c -
+          java -jar mustang.jar --no-notice --action validate --source samples/Papira.Samples/bin/Release/net10.0/output/einvoice.pdf > mustang.xml 2> mustang.log || true
+          cat mustang.xml
+          grep -q '<summary status="valid"/>' mustang.xml
+          if grep -q '<summary status="invalid"' mustang.xml; then exit 1; fi
 
       - name: Validate the accessible report against PDF/UA-1
         run: ./verapdf/verapdf -f ua1 --format text samples/Papira.Samples/bin/Release/net10.0/output/accessible.pdf

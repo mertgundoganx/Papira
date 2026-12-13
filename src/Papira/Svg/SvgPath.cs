@@ -205,14 +205,19 @@ internal sealed class SvgPath
         ClosePath();
     }
 
+    /// <summary>
+    /// An ellipse as SVG draws a circle or an ellipse: from its rightmost point, going round towards the
+    /// bottom. Where a dashed line around it starts depends on that — the arc of a progress ring starts
+    /// at three o'clock — so it is the same here.
+    /// </summary>
     public void AddEllipse(float centerX, float centerY, float rx, float ry)
     {
         float cx = rx * Kappa, cy = ry * Kappa;
-        MoveTo(centerX, centerY - ry);
-        CurveTo(centerX + cx, centerY - ry, centerX + rx, centerY - cy, centerX + rx, centerY);
+        MoveTo(centerX + rx, centerY);
         CurveTo(centerX + rx, centerY + cy, centerX + cx, centerY + ry, centerX, centerY + ry);
         CurveTo(centerX - cx, centerY + ry, centerX - rx, centerY + cy, centerX - rx, centerY);
         CurveTo(centerX - rx, centerY - cy, centerX - cx, centerY - ry, centerX, centerY - ry);
+        CurveTo(centerX + cx, centerY - ry, centerX + rx, centerY - cy, centerX + rx, centerY);
         ClosePath();
     }
 

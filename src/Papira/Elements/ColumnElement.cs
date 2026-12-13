@@ -23,7 +23,7 @@ internal sealed class ColumnElement : Element
             if (remaining < -Size.Epsilon)
                 return SpacePlan.Partial(width, height);
 
-            var plan = Items[i].Measure(new Size(available.Width, Math.Max(0, remaining)), context);
+            var plan = MeasureAt(Items[i], new Size(available.Width, Math.Max(0, remaining)), height + spacing, context);
             switch (plan.Kind)
             {
                 case SpacePlanKind.Empty:
@@ -57,7 +57,7 @@ internal sealed class ColumnElement : Element
             if (remaining < -Size.Epsilon)
                 return;
 
-            var plan = item.Measure(new Size(available.Width, Math.Max(0, remaining)), context);
+            var plan = MeasureAt(item, new Size(available.Width, Math.Max(0, remaining)), y + spacing, context);
             if (plan.Kind == SpacePlanKind.Empty)
             {
                 _current++;
@@ -69,7 +69,8 @@ internal sealed class ColumnElement : Element
 
             y += spacing;
             canvas.Translate(0, y);
-            item.Draw(new Size(available.Width, plan.Height), context);
+            DrawAt(item, new Size(available.Width, plan.Height), y, context);
+
             canvas.Translate(0, -y);
             y += plan.Height;
             placed++;
@@ -79,6 +80,50 @@ internal sealed class ColumnElement : Element
 
             _current++;
         }
+    }
+
+    /// <summary>Measures an item where it stands in the column, which is where the floats around it are.</summary>
+    private static SpacePlan MeasureAt(Element item, Size size, float y, LayoutContext context)
+    {
+        // Below the first item, nothing in the column stands at the top of a column any more.
+        if (context.AfterBreak && y > 0)
+        {
+            context.AfterBreak = false;
+            try
+            {
+                return MeasureAt(item, size, y, context);
+            }
+            finally
+            {
+                context.AfterBreak = true;
+            }
+        }
+
+        if (context.Floats is null)
+            return item.Measure(size, context);
+
+        using var offset = context.Offset(0, y);
+        return item.Measure(size, context);
+    }
+
+    private static void DrawAt(Element item, Size size, float y, LayoutContext context)
+    {
+        if (context.AfterBreak && y > 0)
+        {
+            context.AfterBreak = false;
+            try
+            {
+                DrawAt(item, size, y, context);
+                return;
+            }
+            finally
+            {
+                context.AfterBreak = true;
+            }
+        }
+
+        using var offset = context.Offset(0, y);
+        item.Draw(size, context);
     }
 
     internal override float? FirstBaseline(Size available, LayoutContext context)
@@ -91,6 +136,34 @@ internal sealed class ColumnElement : Element
         }
 
         return null;
+    }
+
+    internal override float? LastBaseline(Size available, LayoutContext context)
+    {
+        // The last item that has a line of text gives it, where the items above it leave it.
+        float y = 0;
+        float? last = null;
+        var placed = 0;
+        for (var i = _current; i < Items.Count; i++)
+        {
+            var spacing = placed > 0 ? Spacing : 0;
+            var plan = Items[i].Measure(new Size(available.Width, Math.Max(0, available.Height - y - spacing)), context);
+            if (plan.Kind == SpacePlanKind.Empty)
+                continue;
+            if (plan.Kind == SpacePlanKind.Wrap)
+                break;
+
+            y += spacing;
+            if (Items[i].LastBaseline(new Size(available.Width, plan.Height), context) is { } baseline)
+                last = y + baseline;
+
+            y += plan.Height;
+            placed++;
+            if (plan.Kind == SpacePlanKind.Partial)
+                break;
+        }
+
+        return last;
     }
 
     internal override void Reset()

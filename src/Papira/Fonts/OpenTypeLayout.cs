@@ -95,19 +95,111 @@ internal abstract class LayoutSubtable
     /// </summary>
     public virtual bool WouldApply(ReadOnlySpan<ushort> glyphs, bool zeroContext) => false;
 
+    /// <summary>
+    /// The glyphs the subtable can start at, as its coverage lists them: every subtable looks at the glyph
+    /// it is applied at first, and does nothing where that glyph is not covered. Null where it could start
+    /// anywhere.
+    /// </summary>
+    public virtual int[]? Starts => null;
+
+    /// <summary>
+    /// Whether the subtable can look at <paramref name="glyph"/> at all: start at it, put it into what it
+    /// makes or need it in the context around what it replaces. True where that is not known.
+    /// </summary>
+    public virtual bool Mentions(ushort glyph) => true;
+
+    /// <summary>The lookups the subtable runs inside what it matched, as a context rule does.</summary>
+    public virtual IEnumerable<int> Nested => [];
+
+    /// <summary>Whether the subtable can make a run longer, as one that turns a glyph into several does.</summary>
+    public virtual bool Lengthens => false;
+
+    /// <summary>The glyphs the subtable can put in the place of others; null where that is not known.</summary>
+    public virtual IEnumerable<int>? Produces => null;
+
     protected static int Index(int[] coverage, ushort glyph) => glyph < coverage.Length ? coverage[glyph] : -1;
+}
+
+/// <summary>
+/// The glyphs a lookup can start at, one bit each, and two short digests of them. A run whose own digests
+/// share no bit with these has none of the glyphs, so the lookup is passed over without trying it at each
+/// of them: most lookups of a font are for letters a given run does not have.
+/// </summary>
+internal sealed class GlyphStarts
+{
+    private static readonly GlyphStarts Anywhere = new(null, ulong.MaxValue, ulong.MaxValue);
+
+    private readonly ulong[]? _bits;
+
+    private GlyphStarts(ulong[]? bits, ulong low, ulong high)
+    {
+        _bits = bits;
+        Low = low;
+        High = high;
+    }
+
+    /// <summary>One bit for each value the lowest six bits of a glyph that can start the lookup take.</summary>
+    public ulong Low { get; }
+
+    /// <summary>The same for the six bits above the lowest four.</summary>
+    public ulong High { get; }
+
+    public static ulong LowBit(ushort glyph) => 1UL << (glyph & 63);
+
+    public static ulong HighBit(ushort glyph) => 1UL << ((glyph >> 4) & 63);
+
+    public bool Contains(ushort glyph) =>
+        _bits == null || ((glyph >> 6) < _bits.Length && (_bits[glyph >> 6] & (1UL << glyph)) != 0);
+
+    public static GlyphStarts Of(LayoutSubtable[] subtables)
+    {
+        var length = 0;
+        foreach (var subtable in subtables)
+        {
+            if (subtable.Starts is not { } coverage)
+                return Anywhere;
+
+            length = Math.Max(length, coverage.Length);
+        }
+
+        var bits = new ulong[(length + 63) >> 6];
+        ulong low = 0, high = 0;
+        foreach (var subtable in subtables)
+        {
+            var coverage = subtable.Starts!;
+            for (var glyph = 0; glyph < coverage.Length; glyph++)
+            {
+                if (coverage[glyph] < 0)
+                    continue;
+
+                bits[glyph >> 6] |= 1UL << glyph;
+                low |= LowBit((ushort)glyph);
+                high |= HighBit((ushort)glyph);
+            }
+        }
+
+        return new GlyphStarts(bits, low, high);
+    }
 }
 
 /// <summary>A lookup: the subtables that are tried in turn, and the glyphs they skip over.</summary>
 internal sealed class LayoutLookup(ushort flags, int markSet, LayoutSubtable[] subtables)
 {
+    // The glyphs any subtable of the lookup can start at; worked out the first time the lookup is applied.
+    // A lookup is tried at every glyph of a run, and at most glyphs none of its subtables can start.
+    private GlyphStarts? _starts;
+
     public ushort Flags => flags;
 
     public int MarkSet => markSet;
 
+    /// <summary>The glyphs the lookup can start at.</summary>
+    public GlyphStarts Starts => _starts ??= GlyphStarts.Of(subtables);
+
     public int Apply(ILayoutEngine owner, ShapingBuffer buffer, int position)
     {
-        if (owner.Skips(flags, markSet, buffer[position].Glyph))
+        var glyph = buffer[position].Glyph;
+        if (!Starts.Contains(glyph) || owner.Skips(flags, markSet, glyph))
             return 0;
 
         foreach (var subtable in subtables)
@@ -119,6 +211,8 @@ internal sealed class LayoutLookup(ushort flags, int markSet, LayoutSubtable[] s
 
         return 0;
     }
+
+    public IReadOnlyList<LayoutSubtable> Subtables => subtables;
 
     /// <summary>Whether any subtable would replace exactly these glyphs.</summary>
     public bool WouldApply(ReadOnlySpan<ushort> glyphs, bool zeroContext)
@@ -134,16 +228,41 @@ internal sealed class LayoutLookup(ushort flags, int markSet, LayoutSubtable[] s
 }
 
 /// <summary>
+/// Where a run may be cut at a glyph no rule matches across; see <see cref="LayoutTable.Separates"/>.
+/// <paramref name="kinds"/> holds, for every glyph, whether any of the lookups of a pass can start at it
+/// (<see cref="Start"/>) and whether a rule that looks at the glyph cut at starts at it (<see cref="Block"/>).
+/// One byte a glyph is a few kilobytes for a font, and is read once for every letter of the text.
+/// </summary>
+internal sealed class Separation(int lookups, byte[] kinds)
+{
+    public const int Start = 1;
+    public const int Block = 2;
+
+    /// <summary>How many lookups a pass runs; none of them is tried more than once at each glyph.</summary>
+    public int Lookups => lookups;
+
+    /// <summary>
+    /// <see cref="Start"/> where a lookup of the pass can start at <paramref name="glyph"/> — a stretch
+    /// without such a glyph comes out of the pass as it went in: no lookup starts in it, and only a lookup
+    /// that started can run others — and <see cref="Block"/> where a rule that looks across the cut can.
+    /// </summary>
+    public int KindOf(int glyph) => (uint)glyph < (uint)kinds.Length ? kinds[glyph] : 0;
+
+    /// <summary>Whether a rule that looks across the cut can start at <paramref name="glyph"/>.</summary>
+    public bool Blocks(int glyph) => (KindOf(glyph) & Block) != 0;
+}
+
+/// <summary>
 /// What the two layout tables of OpenType have in common: the scripts and features that lead to lookups,
 /// what GDEF says about the glyphs, and the context rules that run other lookups. GSUB substitutes glyphs
 /// on top of this, GPOS positions them.
 /// </summary>
 internal abstract class LayoutTable : ILayoutEngine
 {
-    protected const int MaxLookups = 4096;
-    protected const int MaxSubtablesPerLookup = 256;
+    internal const int MaxLookups = 4096;
+    internal const int MaxSubtablesPerLookup = 256;
     protected const int MaxSequenceLength = 64;
-    protected const int MaxApplications = 100_000;
+    internal const int MaxApplications = 100_000;
 
     // How deeply context rules may run other lookups inside one another. This is the limit HarfBuzz
     // keeps (HB_MAX_NESTING_LEVEL), so a font that nests deeply is shaped the way HarfBuzz shapes it;
@@ -213,6 +332,7 @@ internal abstract class LayoutTable : ILayoutEngine
     {
         var budget = MaxApplications;
         StartRun(buffer);
+        var (low, high) = Digest(buffer);
 
         foreach (var stage in Plan(script, stages))
         {
@@ -221,6 +341,11 @@ internal abstract class LayoutTable : ILayoutEngine
                 if (_lookups[index] is not { } lookup)
                     continue;
 
+                var starts = lookup.Starts;
+                if ((starts.Low & low) == 0 || (starts.High & high) == 0)
+                    continue;
+
+                var applied = false;
                 for (var position = 0; position < buffer.Length && budget > 0;)
                 {
                     // A positional feature only applies where the letter takes that form.
@@ -232,10 +357,29 @@ internal abstract class LayoutTable : ILayoutEngine
 
                     budget--;
                     var consumed = lookup.Apply(this, buffer, position);
+                    applied |= consumed > 0;
                     position += consumed > 0 ? consumed : 1;
                 }
+
+                // What the lookup put in the run is there for the lookups after it to start at.
+                if (applied)
+                    (low, high) = Digest(buffer);
             }
         }
+    }
+
+    /// <summary>The digests of the glyphs in the buffer, as <see cref="GlyphStarts"/> keeps them for a lookup.</summary>
+    private static (ulong Low, ulong High) Digest(ShapingBuffer buffer)
+    {
+        ulong low = 0, high = 0;
+        for (var i = 0; i < buffer.Length; i++)
+        {
+            var glyph = buffer[i].Glyph;
+            low |= GlyphStarts.LowBit(glyph);
+            high |= GlyphStarts.HighBit(glyph);
+        }
+
+        return (low, high);
     }
 
     /// <summary>
@@ -268,6 +412,104 @@ internal abstract class LayoutTable : ILayoutEngine
 
         _plans.TryAdd((script, stages), plan);
         return plan;
+    }
+
+    // Where a run can be cut and shaped a piece at a time, per script, stages and glyph; see Separates.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(uint Script, uint[][] Stages, ushort Glyph), Separation?> _separations = new();
+
+    /// <summary>
+    /// Whether a run can be cut at <paramref name="glyph"/> and the pieces between shaped on their own, with
+    /// the same glyphs coming out as when the run is shaped whole; null where it cannot. It can where none of
+    /// the lookups a pass of <paramref name="stages"/> runs, nor any their context rules run, steps over the
+    /// glyph or makes a run longer, and the rules that do look at the glyph — a font may change a letter by
+    /// what stands on the other side of a space — start only at glyphs that no rule makes. A run that holds
+    /// none of those glyphs is then never matched across the cut. This is how a browser shapes a word once
+    /// however often it is written.
+    /// </summary>
+    public Separation? Separates(uint script, uint[][] stages, ushort glyph)
+    {
+        if (_separations.TryGetValue((script, stages, glyph), out var known))
+            return known;
+
+        var separation = Separate(script, stages, glyph);
+        _separations.TryAdd((script, stages, glyph), separation);
+        return separation;
+    }
+
+    private Separation? Separate(uint script, uint[][] stages, ushort glyph)
+    {
+        var count = 0;
+        var pending = new Stack<int>();
+        var starts = new List<int[]>();
+        foreach (var stage in Plan(script, stages))
+        {
+            foreach (var (index, _) in stage)
+            {
+                count++;
+                pending.Push(index);
+                if ((uint)index >= (uint)_lookups.Length || _lookups[index] is not { } first)
+                    continue;
+
+                foreach (var subtable in first.Subtables)
+                {
+                    if (subtable.Starts is not { } covered)
+                        return null;
+
+                    starts.Add(covered);
+                }
+            }
+        }
+
+        var seen = new HashSet<int>();
+        var blocked = new List<int[]>();
+        var produced = new List<IEnumerable<int>>();
+        while (pending.Count > 0)
+        {
+            var index = pending.Pop();
+            if ((uint)index >= (uint)_lookups.Length || !seen.Add(index) || _lookups[index] is not { } lookup)
+                continue;
+
+            if (Skips(lookup.Flags, lookup.MarkSet, glyph))
+                return null;
+
+            foreach (var subtable in lookup.Subtables)
+            {
+                if (subtable.Lengthens || subtable.Produces is not { } made)
+                    return null;
+
+                produced.Add(made);
+                if (subtable.Mentions(glyph))
+                {
+                    if (subtable.Starts is not { } looking)
+                        return null;
+
+                    blocked.Add(looking);
+                }
+
+                foreach (var nested in subtable.Nested)
+                    pending.Push(nested);
+            }
+        }
+
+        // A rule that starts at the glyph itself, or at one a rule makes, could look across it anywhere.
+        var kinds = new byte[starts.Concat(blocked).Select(coverage => coverage.Length).DefaultIfEmpty().Max()];
+        Mark(starts, Separation.Start);
+        Mark(blocked, Separation.Block);
+        var separation = new Separation(count, kinds);
+        return separation.Blocks(glyph) || (blocked.Count > 0 && produced.Exists(made => made.Any(separation.Blocks))) ? null : separation;
+
+        // Marks every glyph that one of the coverages lists.
+        void Mark(List<int[]> coverages, int kind)
+        {
+            foreach (var coverage in coverages)
+            {
+                for (var g = 0; g < coverage.Length; g++)
+                {
+                    if (coverage[g] >= 0)
+                        kinds[g] |= (byte)kind;
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -903,6 +1145,33 @@ internal abstract class LayoutTable : ILayoutEngine
         ushort[]? backtrackClasses,
         ushort[]? lookaheadClasses) : LayoutSubtable
     {
+        public override int[]? Starts => coverage;
+
+        public override IEnumerable<int> Nested => sets.SelectMany(set => set.SelectMany(rule => rule.Records.Select(record => (int)record.Lookup)));
+
+        public override IEnumerable<int>? Produces => [];
+
+        public override bool Mentions(ushort glyph)
+        {
+            if (Index(coverage, glyph) >= 0)
+                return true;
+
+            // A rule names the glyphs around its first by class where it has classes, and by glyph where not.
+            var (back, input, ahead) = (Value(backtrackClasses), Value(inputClasses), Value(lookaheadClasses));
+            foreach (var set in sets)
+            {
+                foreach (var rule in set)
+                {
+                    if (Array.IndexOf(rule.Backtrack, back) >= 0 || Array.IndexOf(rule.Input, input) >= 0 || Array.IndexOf(rule.Lookahead, ahead) >= 0)
+                        return true;
+                }
+            }
+
+            return false;
+
+            ushort Value(ushort[]? classes) => classes == null ? glyph : glyph < classes.Length ? classes[glyph] : (ushort)0;
+        }
+
         public override int Apply(ILayoutEngine owner, ShapingBuffer buffer, int position, ushort flags, int markSet)
         {
             var glyph = buffer[position].Glyph;
@@ -1075,6 +1344,17 @@ internal abstract class LayoutTable : ILayoutEngine
     /// <summary>Format 3 of a context rule: the context is given as coverage tables.</summary>
     private sealed class CoverageContextSubtable(int[][] backtrack, int[][] input, int[][] lookahead, LookupRecord[] records) : LayoutSubtable
     {
+        public override int[]? Starts => input.Length > 0 ? input[0] : [];
+
+        public override IEnumerable<int> Nested => records.Select(record => (int)record.Lookup);
+
+        public override IEnumerable<int>? Produces => [];
+
+        public override bool Mentions(ushort glyph) =>
+            backtrack.Any(coverage => Index(coverage, glyph) >= 0) ||
+            input.Any(coverage => Index(coverage, glyph) >= 0) ||
+            lookahead.Any(coverage => Index(coverage, glyph) >= 0);
+
         public override bool WouldApply(ReadOnlySpan<ushort> glyphs, bool zeroContext)
         {
             if (zeroContext && (backtrack.Length > 0 || lookahead.Length > 0))

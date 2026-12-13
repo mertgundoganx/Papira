@@ -39,12 +39,24 @@ internal static class TextShaper
     };
 
     /// <summary>
+    /// True for the marks that only steer the bidirectional algorithm — the left-to-right, right-to-left and
+    /// Arabic letter marks, and those that begin and end embeddings, overrides and isolates. They take no
+    /// room and are never drawn, whether the font has a glyph for them or not.
+    /// </summary>
+    public static bool IsDirectionMark(int codepoint) =>
+        codepoint is 0x061C or 0x200E or 0x200F or (>= 0x202A and <= 0x202E) or (>= 0x2066 and <= 0x2069);
+
+    /// <summary>
     /// True for the characters a font may draw as a picture, and for those that build one together with
     /// the picture beside them — a flag out of two letters, a skin tone, a family joined by zero width
     /// joiners. The font composes them through its own rules, so such text has to be shaped.
     /// </summary>
     public static bool IsEmoji(int codepoint)
     {
+        // Every letter of the Latin alphabets comes before the first of them; most text is looked up no further.
+        if (codepoint < FirstEmoji)
+            return false;
+
         var ranges = UnicodeTables.EmojiRanges;
         var low = 0;
         var high = ranges.Length / 2 - 1;
@@ -61,6 +73,8 @@ internal static class TextShaper
 
         return false;
     }
+
+    private static readonly int FirstEmoji = UnicodeTables.EmojiRanges[0];
 
     /// <summary>True for the scripts whose letters join to their neighbours.</summary>
     public static bool IsCursive(uint script) => script == Arabic || script == Syriac || script == Nko;
@@ -79,14 +93,15 @@ internal static class TextShaper
         bool rightToLeft,
         ShapingBuffer buffer,
         bool ligatures = true,
-        uint[]? features = null)
+        uint[]? features = null,
+        bool kerning = true)
     {
         // The scripts of India are written in syllables, which are put in order before the font is
         // asked to draw them; that is a shaper of its own.
         if (IndicShaper.IsIndic(script))
         {
             IndicShaper.Shape(font, text, script, buffer);
-            Position(font, text, buffer, script, rightToLeft);
+            Position(font, text, buffer, script, rightToLeft, kerning);
             return;
         }
 
@@ -104,6 +119,10 @@ internal static class TextShaper
             // A presentation selector only says whether to draw the character beside it as a picture; it
             // takes no part in the font's rules, and leaving it out lets those rules see what it separated.
             if (codepoint is 0xFE0E or 0xFE0F)
+                continue;
+
+            // The marks of the bidirectional algorithm have done their work by now, and are left out too.
+            if (IsDirectionMark(codepoint))
                 continue;
 
             // In right to left text a bracket is drawn as its mirror image.
@@ -159,7 +178,7 @@ internal static class TextShaper
             substitution.Apply(ScriptTag(script), Stages(cursive, ligatures, features), buffer);
 
         buffer.RemoveInvisible();
-        Position(font, text, buffer, script, rightToLeft);
+        Position(font, text, buffer, script, rightToLeft, kerning);
     }
 
     /// <summary>
@@ -190,7 +209,7 @@ internal static class TextShaper
     /// Puts the glyphs the font chose in their places: the marks on the letters they belong to, the
     /// pairs kerned. What the font says about each glyph is only known once they have been chosen.
     /// </summary>
-    private static void Position(TrueTypeFont font, ReadOnlySpan<int> text, ShapingBuffer buffer, uint script, bool rightToLeft)
+    private static void Position(TrueTypeFont font, ReadOnlySpan<int> text, ShapingBuffer buffer, uint script, bool rightToLeft, bool kerning)
     {
         for (var i = 0; i < buffer.Length; i++)
         {
@@ -204,7 +223,7 @@ internal static class TextShaper
         var positioning = font.Positioning;
         var tag = IndicShaper.IsIndic(script) ? IndicShaper.ScriptTag(font, script) : ScriptTag(script);
         if (!positioning.IsEmpty)
-            positioning.Apply(tag, buffer, rightToLeft);
+            positioning.Apply(tag, buffer, rightToLeft, kerning);
 
         // A font with no positioning table of its own leaves its marks to Papira.
         if (positioning.IsEmpty)

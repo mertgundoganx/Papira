@@ -5,13 +5,23 @@ namespace Papira;
 
 /// <summary>
 /// Process-wide registry of fonts available to documents. Papira ships with the Lato family (SIL OFL) as default font,
-/// so documents render identically on every machine, including minimal Docker images without fonts.
-/// All members are thread-safe.
+/// and with a font of symbols Lato lacks (<see cref="SymbolFontFamily"/>), so documents render identically on every
+/// machine, including minimal Docker images without fonts. All members are thread-safe.
 /// </summary>
 public static class FontManager
 {
     /// <summary>Family used when a text style does not specify one.</summary>
     public const string DefaultFontFamily = "Lato";
+
+    /// <summary>
+    /// The bundled family of symbols — stars, check marks, arrows, shapes, boxes, mathematical signs and the
+    /// like, from the Noto fonts (SIL OFL) — that characters no other font of a text has are taken from. It
+    /// is tried last of all, after the text's own fallbacks and every font given to the document or
+    /// registered, so any of those that has a character draws it instead.
+    /// </summary>
+    public const string SymbolFontFamily = "Papira Symbols";
+
+    private const string SymbolFontResource = "Papira.Symbols.PapiraSymbols.woff2";
 
     private static readonly object RegistrationLock = new();
     private static readonly object SystemScanLock = new();
@@ -36,6 +46,15 @@ public static class FontManager
             using var stream = assembly.GetManifestResourceStream(name)!;
             RegisterCore(ReadAll(stream), null);
         }
+
+        // Most documents never need a symbol Lato lacks, so the symbol font is unpacked only the first
+        // time one does.
+        var symbols = new FontFaceInfo(SymbolFontFamily, (int)FontWeight.Normal, false, true);
+        _registered[SymbolFontFamily] = [new FontSource(symbols, () =>
+        {
+            using var stream = assembly.GetManifestResourceStream(SymbolFontResource)!;
+            return TrueTypeFont.Load(ReadAll(stream));
+        })];
     }
 
     /// <summary>
@@ -63,16 +82,16 @@ public static class FontManager
         set => Volatile.Write(ref _fallbackFamilies, value?.ToArray() ?? []);
     }
 
-    /// <summary>Registers every face of a .ttf/.ttc file.</summary>
+    /// <summary>Registers every face of a font file: .ttf, .otf, .ttc, .woff or .woff2.</summary>
     /// <exception cref="InvalidDataException">The file is not a valid font.</exception>
     /// <exception cref="NotSupportedException">The font has no outlines Papira can draw.</exception>
     public static void RegisterFont(string path) => RegisterCore(File.ReadAllBytes(path), null);
 
-    /// <summary>Registers every face of a .ttf/.ttc font read from <paramref name="stream"/>.</summary>
+    /// <summary>Registers every face of a font (.ttf, .otf, .ttc, .woff or .woff2) read from <paramref name="stream"/>.</summary>
     public static void RegisterFont(Stream stream) => RegisterCore(ReadAll(stream), null);
 
-    /// <summary>Registers every face of a .ttf/.ttc font. The data is copied.</summary>
-    public static void RegisterFont(byte[] data) => RegisterCore(Copy(data), null);
+    /// <summary>Registers every face of a font (.ttf, .otf, .ttc, .woff or .woff2). The data is copied.</summary>
+    public static void RegisterFont(byte[] data) => RegisterCore(NotNull(data), null);
 
     /// <summary>Registers a font file under a custom family name, regardless of the name stored in the file.</summary>
     public static void RegisterFontWithCustomName(string familyName, string path) =>
@@ -84,16 +103,20 @@ public static class FontManager
 
     /// <summary>Registers a font under a custom family name. The data is copied.</summary>
     public static void RegisterFontWithCustomName(string familyName, byte[] data) =>
-        RegisterCore(Copy(data), familyName);
+        RegisterCore(NotNull(data), familyName);
 
     /// <summary>
-    /// Registers all .ttf and .ttc fonts in a directory (recursively). Files that are not valid or supported fonts are skipped.
-    /// Returns the number of faces registered.
+    /// Registers all .ttf, .otf, .ttc, .woff and .woff2 fonts in a directory (recursively). Files that are not valid
+    /// or supported fonts are skipped. Returns the number of faces registered.
     /// </summary>
     public static int RegisterFontsFromDirectory(string directory)
     {
         var count = 0;
-        foreach (var file in EnumerateFontFiles(directory))
+        var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive };
+        var files = Directory.EnumerateFiles(directory, "*", options).Where(file =>
+            Path.GetExtension(file).ToUpperInvariant() is ".TTF" or ".OTF" or ".TTC" or ".WOFF" or ".WOFF2");
+
+        foreach (var file in files)
         {
             try
             {
@@ -116,9 +139,9 @@ public static class FontManager
         if (customFamily != null && string.IsNullOrWhiteSpace(customFamily))
             throw new ArgumentException("Family name must not be empty.", nameof(customFamily));
 
-        var faces = TrueTypeFont.LoadAll(data);
-        if (faces.Count == 0)
-            throw new NotSupportedException("The font file contains no faces with outlines Papira can draw.");
+        // Read through the cache, so that a file registered here and handed to a document as well is the
+        // same font in both, and embedded once.
+        var faces = FontCache.Load(data);
 
         lock (RegistrationLock)
         {
@@ -150,14 +173,48 @@ public static class FontManager
     }
 
     /// <summary>
+    /// The face a style is drawn with. The fonts of the markup the text belongs to come first, then those of
+    /// the document, and only then the registered and installed ones, which substitute the default font for
+    /// a family none of them has.
+    /// </summary>
+    internal static ResolvedFont Resolve(TextStyle style)
+    {
+        var weight = style.Weight ?? FontWeight.Normal;
+        var italic = style.IsItalic ?? false;
+        return TryResolveScoped(style, style.Family ?? DefaultFontFamily, weight, italic, out var scoped)
+            ? scoped
+            : Resolve(style.Family, weight, italic);
+    }
+
+    /// <summary>
+    /// Resolves a family that must exist for the text of <paramref name="style"/>: in the fonts of its
+    /// markup or document, or registered or installed. Never substitutes the default font.
+    /// </summary>
+    internal static bool TryResolveFamily(TextStyle style, string family, FontWeight weight, bool italic, out ResolvedFont resolved) =>
+        TryResolveScoped(style, family, weight, italic, out resolved) || TryResolveFamily(family, weight, italic, out resolved);
+
+    private static bool TryResolveScoped(TextStyle style, string family, FontWeight weight, bool italic, out ResolvedFont resolved)
+    {
+        resolved = default;
+        return (style.MarkupFonts?.TryResolve(family, weight, italic, out resolved) ?? false) ||
+               (style.DocumentFonts?.TryResolve(family, weight, italic, out resolved) ?? false);
+    }
+
+    /// <summary>
     /// Fallback families for a style, in priority order: the style's own fallbacks, the global fallbacks,
-    /// then every other registered family. The style's primary family is excluded.
+    /// the families of its markup and of its document, then every other registered family, and the bundled
+    /// symbols last. The style's primary family is excluded.
     /// </summary>
     internal static IEnumerable<string> FallbackCandidates(TextStyle style)
     {
         var primary = style.Family ?? DefaultFontFamily;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { primary };
-        var ordered = (style.FallbackFamilies ?? []).Concat(FallbackFontFamilies).Concat(Volatile.Read(ref _registered).Keys);
+        var ordered = (style.FallbackFamilies ?? [])
+            .Concat(FallbackFontFamilies)
+            .Concat(style.MarkupFonts?.Families ?? [])
+            .Concat(style.DocumentFonts?.Families ?? [])
+            .Concat(Volatile.Read(ref _registered).Keys.Where(family => !IsSymbolFamily(family)))
+            .Append(SymbolFontFamily);
 
         foreach (var family in ordered)
         {
@@ -166,7 +223,12 @@ public static class FontManager
         }
     }
 
-    /// <summary>Resolves a family that must exist (registered or installed); unlike <see cref="Resolve"/>, never substitutes the default font.</summary>
+    // Registered before any font of the application is, the bundled symbols would otherwise come before
+    // them all; they are only for what no font that was chosen can draw.
+    private static bool IsSymbolFamily(string family) =>
+        string.Equals(family, SymbolFontFamily, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Resolves a family that must exist (registered or installed); unlike <see cref="Resolve(string, FontWeight, bool)"/>, never substitutes the default font.</summary>
     internal static bool TryResolveFamily(string family, FontWeight weight, bool italic, out ResolvedFont resolved)
     {
         var key = (family, (int)weight, italic);
@@ -235,7 +297,7 @@ public static class FontManager
     }
 
     /// <summary>Picks the closest face; faces that fail to load (e.g. corrupt files) are skipped.</summary>
-    private static bool TryPick(FontSource[] candidates, int weight, bool italic, out ResolvedFont resolved)
+    internal static bool TryPick(FontSource[] candidates, int weight, bool italic, out ResolvedFont resolved)
     {
         var ordered = candidates
             .Where(c => c.Info.HasOutlines)
@@ -352,10 +414,11 @@ public static class FontManager
             .Where(f => f.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".ttc", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static byte[] Copy(byte[] data)
+    // The cache keeps a copy of what it reads, so the caller's array is never held on to.
+    private static byte[] NotNull(byte[] data)
     {
         ArgumentNullException.ThrowIfNull(data);
-        return data.AsSpan().ToArray();
+        return data;
     }
 
     private static byte[] ReadAll(Stream stream)

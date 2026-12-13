@@ -5,27 +5,51 @@ using Papira.Infrastructure;
 namespace Papira.Html;
 
 /// <summary>
-/// The two layouts that put several elements beside one another: a flexible box, where the items share
-/// out the space along a line, and a grid, where they fall into columns of a stated width.
+/// The flexible box, where the items share out the space along a line, and the boxes that stand in a
+/// line of text. The grid is in <c>HtmlGridLayout.cs</c>.
 /// </summary>
 internal sealed partial class HtmlComposer
 {
     // ---- flexible boxes ----
 
+    /// <summary>The item being composed that its row or its grid stretches to the height of its line, if any.</summary>
+    private HtmlNode? _stretched;
+
+    /// <summary>The table being composed that fills the width its flexible box or its grid gives it, if any.</summary>
+    private HtmlNode? _filled;
+
     private void Flex(IContainer container, HtmlNode node, HtmlStyle style, Dictionary<string, string> declarations, in HtmlBox box)
     {
-        var (direction, wrap) = Direction(declarations);
-        var justify = Justify(declarations.GetValueOrDefault("justify-content"));
+        var stretched = _stretched == node;
+        _stretched = null;
+        var (direction, wrap, wrapReverse) = Direction(declarations);
+        var justify = Justify(declarations.GetValueOrDefault("justify-content"), direction, style.RightToLeft);
         var align = Align(declarations.GetValueOrDefault("align-items")) ?? FlexAlign.Stretch;
         var (rowGap, columnGap) = Gaps(declarations, style.FontSize);
         var groups = Cells(node);
         if (groups.Count == 0)
             return;
 
-        // A column of items that only stacks is an ordinary column of blocks. Laid out that way it goes on
-        // breaking over pages, which a flexible box — laid out as one piece — cannot.
-        if (direction == FlexDirection.Column && !wrap && justify == FlexJustify.Start && align == FlexAlign.Stretch)
+        // The items are laid out in the order they ask for, those that ask for none as they were written.
+        if (groups.Exists(group => group.Block != null))
         {
+            var orders = groups.Select(group => group.Block is { } block ? Order(StyleOf(block)) : 0).ToArray();
+            if (orders.Any(order => order != 0))
+                groups = [.. groups.Select((group, index) => (group, index)).OrderBy(pair => orders[pair.index]).Select(pair => pair.group)];
+        }
+
+        // A column of items given no height has no room to share out, so it only stacks them, each placed
+        // across as it asks. Laid out as an ordinary column of blocks it goes on breaking over pages, which
+        // a flexible box whose lines stand side by side — laid out as one piece — cannot.
+        // A column stretched by the row it stands in is as tall as the row, though, and has room to share
+        // out where its items ask for some; such a column is laid out as a flexible box, in one piece.
+        var shares = stretched &&
+            (justify != FlexJustify.Start || groups.Exists(group => group.Block is { } block && Grows(StyleOf(block), style.FontSize)));
+        if (direction is FlexDirection.Column or FlexDirection.ColumnReverse && !wrap && box.Height == null && !shares)
+        {
+            if (direction == FlexDirection.ColumnReverse)
+                groups.Reverse();
+
             container.Column(column =>
             {
                 column.Spacing(rowGap);
@@ -33,47 +57,142 @@ internal sealed partial class HtmlComposer
                 {
                     // The margins of the items of a flexible box do not collapse into one another.
                     if (group.Block is { } block)
-                        Block(column, block, style, 0);
+                        Through(group, style, inner => Stacked(column, block, inner, align));
                     else
-                        Paragraph(column.Item(), group.Inline!, style, heading: 0);
+                        Through(group, style, inner => Paragraph(Across(column.Item(), align, style.RightToLeft), group.Inline!, inner, heading: 0));
                 }
             });
 
             return;
         }
 
+        var horizontal = direction is FlexDirection.Row or FlexDirection.RowReverse;
         var element = new FlexElement
         {
             Direction = direction,
             Wrap = wrap,
+            WrapReverse = wrapReverse,
             Justify = justify,
             Align = align,
+            AlignContent = ContentAlign(declarations.GetValueOrDefault("align-content") ?? Pair(declarations, "place-content", "align-content", "justify-content").First),
             RowGap = rowGap,
             ColumnGap = columnGap,
-            MainSizeFixed = direction is FlexDirection.Row or FlexDirection.RowReverse || box.Height != null,
-            CrossSizeFixed = direction is FlexDirection.Row or FlexDirection.RowReverse ? box.Height != null : box.Width != null,
+
+            // A box that stands in a line of text is as wide as its items, not as wide as the line.
+            MainSizeFixed = horizontal ? declarations.GetValueOrDefault("display") != "inline-flex" || box.Width != null : box.Height != null,
+            CrossSizeFixed = horizontal ? box.Height != null : box.Width != null,
+            Stretched = shares,
+            RightToLeft = style.RightToLeft,
         };
 
-        var horizontal = direction is FlexDirection.Row or FlexDirection.RowReverse;
+        // A row given a height, or a least height, lays its lines out in it: in what is left of it once the
+        // padding and the border above and below are taken away.
+        var inset = new CssLength(box.Padding.Top + box.Padding.Bottom + box.Border.Top + box.Border.Bottom);
+        if (horizontal)
+            (element.Height, element.MinHeight) = (box.Height - inset, box.MinHeight - inset);
+
         foreach (var group in groups)
         {
             if (group.Block is { } block)
-                Item(element, block, style, horizontal);
+                Through(group, style, inner => Item(element, block, inner, horizontal));
             else
-                Paragraph(Add(element, new FlexItem()), group.Inline!, style, heading: 0);
+            {
+                // Loose text is an item laid out in one piece, where no float can be put in its place.
+                _floatless++;
+                try
+                {
+                    Through(group, style, inner => Paragraph(Add(element, new FlexItem { AutoMinimum = true }), group.Inline!, inner, heading: 0));
+                }
+                finally
+                {
+                    _floatless--;
+                }
+            }
         }
 
         container.Assign(element);
     }
 
     /// <summary>
+    /// Where an item of a column that only stacks is placed across it, as it asks or as the column says. The
+    /// start of the column is the side its text starts on: the right, where it reads right to left.
+    /// </summary>
+    private static IContainer Across(IContainer container, FlexAlign? align, bool rightToLeft) => align switch
+    {
+        FlexAlign.Center => container.AlignCenter(),
+        FlexAlign.End => rightToLeft ? container.AlignLeft() : container.AlignRight(),
+        FlexAlign.Start or FlexAlign.Baseline => rightToLeft ? container.AlignRight() : container.AlignLeft(),
+        _ => container,
+    };
+
+    /// <summary>One item of a column of items given no height: a block, placed across the column as it asks.</summary>
+    private void Stacked(ColumnDescriptor column, HtmlNode node, HtmlStyle parent, FlexAlign align)
+    {
+        Push(node);
+        try
+        {
+            var declarations = Declarations(node);
+            var style = Inherit(parent, declarations, node);
+            var box = Box(declarations, style, node);
+            if (box.Hidden)
+                return;
+
+            if (box.Absolute && _anchors.Count > 0)
+            {
+                var anchored = Anchored(box, parent);
+                _anchors[^1].Children.Add(anchored);
+                Fill(anchored, node, style, box, declarations, root: true);
+                return;
+            }
+
+            var self = Align(declarations.GetValueOrDefault("align-self")) ?? align;
+
+            // Margins told to take what is left across push the item to the other side, or centre it. A
+            // margin on the left pushes it right, which is the start of a column that reads right to left.
+            var auto = HtmlValues.AutoMargins(declarations);
+            if (auto.Left || auto.Right)
+                self = auto.Left && auto.Right ? FlexAlign.Center : auto.Left != parent.RightToLeft ? FlexAlign.End : FlexAlign.Start;
+
+            // An item with a width of its own is not stretched across the column, and so stands at its start.
+            if (self == FlexAlign.Stretch && box.Width != null)
+                self = FlexAlign.Start;
+
+            // A table stretched across the column fills it, as any other block does.
+            if (self == FlexAlign.Stretch && box.Width == null && node.Tag == "table")
+                _filled = node;
+
+            // One that is not stretched is as wide as its content, within the room there is, as CSS sizes it:
+            // a box inside that would fill whatever room it is given is measured by what it holds.
+            var slot = Across(column.Item(), self, parent.RightToLeft);
+            if (self != FlexAlign.Stretch && box.Width == null && box.Fit == null)
+                slot = slot.Assign(new FitElement(ContentSizing.FitContent));
+
+            Fill(slot, node, style, box with { Align = null }, declarations, root: true);
+        }
+        finally
+        {
+            Pop();
+        }
+    }
+
+    /// <summary>
     /// What a flexible box or a grid puts in its places. Every element of such a container is a place of
     /// its own, whether it would otherwise flow with the text or not — that is what CSS means by saying
     /// that the items of a flexible box are made into blocks. Only loose text is gathered into a place.
+    /// An element that is displayed as its contents gives up its place to what it holds.
     /// </summary>
-    private static List<Flow> Cells(HtmlNode node)
+    private List<Flow> Cells(HtmlNode node)
     {
         var groups = new List<Flow>();
+        Cells(node, groups, [], 0);
+        return groups;
+    }
+
+    /// <summary>How deep elements displayed as their contents are looked through.</summary>
+    private const int MaxContentsDepth = 32;
+
+    private void Cells(HtmlNode node, List<Flow> groups, List<HtmlNode> through, int depth)
+    {
         List<HtmlNode>? run = null;
 
         foreach (var child in node.Children)
@@ -81,15 +200,40 @@ internal sealed partial class HtmlComposer
             if (child.Tag is "head" or "script" or "style" or "title" or "meta" or "link" or "col" or "colgroup")
                 continue;
 
+            // A line break is part of the loose text around it, as a browser keeps it: "VERIFIED<br>2026"
+            // is one item of two lines, not three items side by side.
+            if (child.Tag is "br" or "wbr" && run != null)
+            {
+                run.Add(child);
+                continue;
+            }
+
             if (!child.IsText)
             {
                 if (run != null)
                 {
-                    groups.Add(new Flow(null, run));
+                    groups.Add(new Flow(null, run, Path(through)));
                     run = null;
                 }
 
-                groups.Add(new Flow(child, null));
+                if (depth < MaxContentsDepth && Display(child) == "contents")
+                {
+                    Push(child);
+                    through.Add(child);
+                    try
+                    {
+                        Cells(child, groups, through, depth + 1);
+                    }
+                    finally
+                    {
+                        through.RemoveAt(through.Count - 1);
+                        Pop();
+                    }
+
+                    continue;
+                }
+
+                groups.Add(new Flow(child, null, Path(through)));
                 continue;
             }
 
@@ -102,9 +246,40 @@ internal sealed partial class HtmlComposer
         }
 
         if (run != null)
-            groups.Add(new Flow(null, run));
+            groups.Add(new Flow(null, run, Path(through)));
 
-        return groups;
+        static HtmlNode[]? Path(List<HtmlNode> through) => through.Count > 0 ? [.. through] : null;
+    }
+
+    /// <summary>
+    /// Lays out a place of a flexible box or a grid inside the elements it was found through — those
+    /// displayed as their contents, which still pass their style down and still count for the rules.
+    /// </summary>
+    private void Through(Flow group, HtmlStyle style, Action<HtmlStyle> compose)
+    {
+        if (group.Through is not { } nodes)
+        {
+            compose(style);
+            return;
+        }
+
+        var pushed = 0;
+        try
+        {
+            foreach (var node in nodes)
+            {
+                Push(node);
+                pushed++;
+                style = Inherit(style, Declarations(node), node);
+            }
+
+            compose(style);
+        }
+        finally
+        {
+            for (var i = 0; i < pushed; i++)
+                Pop();
+        }
     }
 
     /// <summary>One item of a flexible box, with what it says about taking and giving up space.</summary>
@@ -114,10 +289,19 @@ internal sealed partial class HtmlComposer
         try
         {
             var declarations = Declarations(node);
-            var style = Inherit(parent, declarations);
+            var style = Inherit(parent, declarations, node);
             var box = Box(declarations, style, node);
             if (box.Hidden)
                 return;
+
+            // An item placed against its container is taken out of the line altogether.
+            if (box.Absolute && _anchors.Count > 0)
+            {
+                var anchored = Anchored(box, parent);
+                _anchors[^1].Children.Add(anchored);
+                Fill(anchored, node, style, box, declarations, root: true);
+                return;
+            }
 
             var (grow, shrink, basis) = Flexibility(declarations, style.FontSize);
 
@@ -125,15 +309,28 @@ internal sealed partial class HtmlComposer
             // size is then the flexible box's to change — so it is taken off the box around the item.
             var stated = horizontal ? box.Width : box.Height;
             var auto = HtmlValues.AutoMargins(declarations);
+
+            // The margins before and after the item along the line are those on the side the line starts
+            // from and the side it ends on: the right comes first in a row that reads right to left, and a
+            // reversed line starts from the far side.
+            var (before, after) = horizontal
+                ? (element.Direction == FlexDirection.RowReverse) != parent.RightToLeft ? (auto.Right, auto.Left) : (auto.Left, auto.Right)
+                : element.Direction == FlexDirection.ColumnReverse ? (auto.Bottom, auto.Top) : (auto.Top, auto.Bottom);
+
             var item = new FlexItem
             {
                 Grow = grow,
                 Shrink = shrink,
                 Basis = basis ?? stated,
+                Stated = stated,
+
+                // Unless it says otherwise, an item is never smaller than its content needs; one that hides
+                // what overflows it has no such need.
+                AutoMinimum = !IsScroller(declarations),
                 MinMain = horizontal ? box.MinWidth : box.MinHeight,
                 MaxMain = horizontal ? box.MaxWidth : box.MaxHeight,
-                AutoBefore = horizontal ? auto.Left : auto.Top,
-                AutoAfter = horizontal ? auto.Right : auto.Bottom,
+                AutoBefore = before,
+                AutoAfter = after,
                 Edges = horizontal
                     ? box.Padding.Left + box.Padding.Right + box.Border.Left + box.Border.Right
                     : box.Padding.Top + box.Padding.Bottom + box.Border.Top + box.Border.Bottom,
@@ -143,13 +340,40 @@ internal sealed partial class HtmlComposer
             if (Align(declarations.GetValueOrDefault("align-self")) is { } self)
                 item.AlignSelf = self;
 
-            var inner = horizontal ? box with { Width = null } : box with { Height = null };
-            Fill(Add(element, item), node, style, inner, declarations);
+            // Margins told to take what is left across the line push the item to its far side, or centre it.
+            // Across a column the line starts on the side its text starts on.
+            var (top, bottom) = horizontal ? (auto.Top, auto.Bottom) : parent.RightToLeft ? (auto.Right, auto.Left) : (auto.Left, auto.Right);
+            if (top || bottom)
+                item.AlignSelf = top && bottom ? FlexAlign.Center : top ? FlexAlign.End : FlexAlign.Start;
+
+            // An item stretched across a row is as tall as the row makes it, which a column inside it can share out.
+            if (horizontal && box.Height == null && (item.AlignSelf ?? element.Align) == FlexAlign.Stretch)
+                _stretched = node;
+
+            // A table is only as wide as its columns where it stands on its own, but as an item it fills the
+            // width the row gives it, or the column stretches it across, as Chrome sizes the box a table is
+            // wrapped in.
+            if (node.Tag == "table" && (horizontal || (box.Width == null && (item.AlignSelf ?? element.Align) == FlexAlign.Stretch)))
+                _filled = node;
+
+            // The automatic margins of an item are the flexible box's to place it with, not the item's own.
+            var inner = horizontal ? box with { Width = null, Align = null } : box with { Height = null, Align = null };
+            FillItem(Add(element, item), node, style, inner, declarations);
         }
         finally
         {
             Pop();
         }
+    }
+
+    /// <summary>Whether an item of a column takes a share of the room the column has left, by growing or by an automatic margin.</summary>
+    private static bool Grows(Dictionary<string, string> declarations, float fontSize)
+    {
+        if (Flexibility(declarations, fontSize).Grow > 0)
+            return true;
+
+        var auto = HtmlValues.AutoMargins(declarations);
+        return auto.Top || auto.Bottom;
     }
 
     private static FlexItem Add(FlexElement element, FlexItem item)
@@ -158,11 +382,27 @@ internal sealed partial class HtmlComposer
         return item;
     }
 
+    /// <summary>Whether a box hides what overflows it, which takes away the smallest size its content would give it.</summary>
+    private static bool IsScroller(Dictionary<string, string> declarations)
+    {
+        foreach (var property in (string[])["overflow", "overflow-x", "overflow-y"])
+        {
+            if (declarations.GetValueOrDefault(property) is { } value &&
+                !value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).All(word => word.Equals("visible", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>The direction and the wrapping, which <c>flex-flow</c> may state together.</summary>
-    private static (FlexDirection Direction, bool Wrap) Direction(Dictionary<string, string> declarations)
+    private static (FlexDirection Direction, bool Wrap, bool Reverse) Direction(Dictionary<string, string> declarations)
     {
         var direction = FlexDirection.Row;
         var wrap = false;
+        var reverse = false;
 
         foreach (var property in (string[])["flex-flow", "flex-direction", "flex-wrap"])
         {
@@ -185,11 +425,14 @@ internal sealed partial class HtmlComposer
                     case "row-reverse":
                         direction = FlexDirection.RowReverse;
                         break;
-                    case "wrap" or "wrap-reverse":
-                        wrap = true;
+                    case "wrap":
+                        (wrap, reverse) = (true, false);
+                        break;
+                    case "wrap-reverse":
+                        (wrap, reverse) = (true, true);
                         break;
                     case "nowrap":
-                        wrap = false;
+                        (wrap, reverse) = (false, false);
                         break;
                     default:
                         break;
@@ -197,18 +440,33 @@ internal sealed partial class HtmlComposer
             }
         }
 
-        return (direction, wrap);
+        return (direction, wrap, reverse);
     }
 
-    private static FlexJustify Justify(string? value) => value?.ToLowerInvariant() switch
+    /// <summary>
+    /// How the items are put along the line. <c>flex-start</c> and <c>flex-end</c> are the ends the line runs
+    /// from and to; <c>start</c> and <c>end</c> are those of the text, which a reversed row runs against; and
+    /// <c>left</c> and <c>right</c> are what they say across a row, and the start in a column.
+    /// </summary>
+    private static FlexJustify Justify(string? value, FlexDirection direction, bool rightToLeft)
     {
-        "center" => FlexJustify.Center,
-        "flex-end" or "end" or "right" => FlexJustify.End,
-        "space-between" => FlexJustify.SpaceBetween,
-        "space-around" => FlexJustify.SpaceAround,
-        "space-evenly" => FlexJustify.SpaceEvenly,
-        _ => FlexJustify.Start,
-    };
+        var reversed = direction is FlexDirection.RowReverse or FlexDirection.ColumnReverse;
+        var row = direction is FlexDirection.Row or FlexDirection.RowReverse;
+        var startsLeft = reversed == rightToLeft;
+        return value?.Trim().ToLowerInvariant() switch
+        {
+            "center" => FlexJustify.Center,
+            "flex-end" => FlexJustify.End,
+            "end" => reversed ? FlexJustify.Start : FlexJustify.End,
+            "start" => reversed ? FlexJustify.End : FlexJustify.Start,
+            "left" when row => startsLeft ? FlexJustify.Start : FlexJustify.End,
+            "right" when row => startsLeft ? FlexJustify.End : FlexJustify.Start,
+            "space-between" => FlexJustify.SpaceBetween,
+            "space-around" => FlexJustify.SpaceAround,
+            "space-evenly" => FlexJustify.SpaceEvenly,
+            _ => FlexJustify.Start,
+        };
+    }
 
     private static FlexAlign? Align(string? value) => value?.ToLowerInvariant() switch
     {
@@ -309,235 +567,5 @@ internal sealed partial class HtmlComposer
             column = HtmlValues.Length(declarations.GetValueOrDefault(property), fontSize) ?? column;
 
         return (Math.Max(0, row), Math.Max(0, column));
-    }
-
-    // ---- boxes in a line of text ----
-
-    /// <summary>
-    /// A line of text that holds boxes which draw themselves — what <c>display: inline-block</c> asks for.
-    /// It is laid out as a line that wraps and whose pieces are lined up on their text, which is how such
-    /// boxes sit among words. Each box keeps its own size, padding and background, which it would lose
-    /// were it simply written out as more text.
-    /// </summary>
-    private void InlineBlocks(IContainer container, List<HtmlNode> nodes, HtmlStyle style)
-    {
-        var element = new FlexElement
-        {
-            Wrap = true,
-            Align = FlexAlign.Baseline,
-            MainSizeFixed = true,
-            Strut = style.ToTextStyle(),
-        };
-
-        var groups = Runs(nodes);
-        for (var i = 0; i < groups.Count; i++)
-        {
-            if (groups[i].Block is { } block)
-                Item(element, block, style, horizontal: true);
-            else
-                Paragraph(Add(element, new FlexItem()), groups[i].Inline!, style, 0, i > 0, i < groups.Count - 1);
-        }
-
-        container.Assign(element);
-    }
-
-    /// <summary>
-    /// Splits the children into the boxes that draw themselves and the runs of text between them. The
-    /// spaces between two such boxes are a run of their own, because a space between them is drawn.
-    /// </summary>
-    private List<Flow> Runs(List<HtmlNode> nodes)
-    {
-        var groups = new List<Flow>();
-        List<HtmlNode>? run = null;
-
-        foreach (var child in nodes)
-        {
-            if (child.Tag is "head" or "script" or "style" or "title" or "meta" or "link")
-                continue;
-
-            if (IsInlineBlock(child) || IsBlock(child))
-            {
-                if (run != null)
-                {
-                    groups.Add(new Flow(null, run));
-                    run = null;
-                }
-
-                groups.Add(new Flow(child, null));
-                continue;
-            }
-
-            // Nothing stands before the first box, so the space the markup is indented with is not drawn.
-            if (groups.Count == 0 && run == null && child.IsText && child.Text.AsSpan().Trim().IsEmpty)
-                continue;
-
-            run ??= [];
-            run.Add(child);
-        }
-
-        if (run != null && run.Exists(node => !node.IsText || !node.Text.AsSpan().Trim().IsEmpty))
-            groups.Add(new Flow(null, run));
-
-        return groups;
-    }
-
-    // ---- grids ----
-
-    /// <summary>
-    /// A grid of columns of a stated width: the children fall into them in order, a row at a time. It is
-    /// built as a column of rows, so a grid taller than a page still breaks between its rows.
-    /// </summary>
-    private void Grid(IContainer container, HtmlNode node, HtmlStyle style, Dictionary<string, string> declarations)
-    {
-        var groups = Cells(node);
-        if (groups.Count == 0)
-            return;
-
-        var columns = Tracks(declarations.GetValueOrDefault("grid-template-columns"), style.FontSize);
-        var (rowGap, columnGap) = Gaps(declarations, style.FontSize);
-
-        container.Column(column =>
-        {
-            column.Spacing(rowGap);
-            for (var first = 0; first < groups.Count; first += columns.Count)
-            {
-                var start = first;
-                column.Item().Row(row =>
-                {
-                    row.Spacing(columnGap);
-                    for (var track = 0; track < columns.Count; track++)
-                    {
-                        var (kind, value) = columns[track];
-                        var cell = kind switch
-                        {
-                            TrackKind.Constant => row.ConstantItem(value),
-                            TrackKind.Content => row.AutoItem(),
-                            _ => row.RelativeItem(value),
-                        };
-
-                        if (start + track >= groups.Count)
-                            continue;
-
-                        var group = groups[start + track];
-                        if (group.Block is { } block)
-                            BlockIn(cell, block, style);
-                        else
-                            Paragraph(cell, group.Inline!, style, heading: 0);
-                    }
-                });
-            }
-        });
-    }
-
-    private enum TrackKind : byte { Relative, Constant, Content }
-
-    /// <summary>
-    /// The columns a grid states: a share of what is left over (<c>1fr</c>), a width in its own right, or
-    /// as much as the content needs. A percentage is read as a share, which comes to the same thing where
-    /// the percentages of a grid add up to the whole of it.
-    /// </summary>
-    private static List<(TrackKind Kind, float Value)> Tracks(string? template, float fontSize, bool repeated = false)
-    {
-        // However the template is written, a grid has no more columns than this.
-        const int maxTracks = 1000;
-
-        var tracks = new List<(TrackKind, float)>();
-        if (string.IsNullOrWhiteSpace(template))
-            return [(TrackKind.Relative, 1)];
-
-        foreach (var piece in Pieces(template))
-        {
-            if (tracks.Count >= maxTracks)
-                break;
-
-            var text = piece.Trim();
-            if (text.Length == 0)
-                continue;
-
-            if (text.StartsWith("repeat(", StringComparison.OrdinalIgnoreCase))
-            {
-                // CSS does not allow a repeat() inside another one, and allowing it would let each level
-                // multiply the count of the one around it until the columns no longer fit in memory.
-                if (repeated)
-                    continue;
-
-                var inner = text[7..].TrimEnd(')');
-                var comma = inner.IndexOf(',', StringComparison.Ordinal);
-                if (comma < 0 || !int.TryParse(inner[..comma].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var times))
-                    continue;
-
-                var copy = Tracks(inner[(comma + 1)..], fontSize, repeated: true);
-                for (var i = 0; i < Math.Clamp(times, 1, 64) && tracks.Count < maxTracks; i++)
-                    tracks.AddRange(copy.Take(maxTracks - tracks.Count));
-
-                continue;
-            }
-
-            // Of a track that may stretch between two sizes, the larger is the one that shapes the page.
-            if (text.StartsWith("minmax(", StringComparison.OrdinalIgnoreCase))
-            {
-                var inner = text[7..].TrimEnd(')');
-                var comma = inner.LastIndexOf(',');
-                text = comma < 0 ? inner : inner[(comma + 1)..].Trim();
-            }
-
-            if (text.EndsWith("fr", StringComparison.OrdinalIgnoreCase))
-            {
-                var share = float.TryParse(text[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? value : 1;
-                tracks.Add((TrackKind.Relative, Math.Max(0.01f, share)));
-                continue;
-            }
-
-            if (text.Contains('%', StringComparison.Ordinal) &&
-                HtmlValues.Measure(text, fontSize) is { } percentage && percentage.Percent > 0)
-            {
-                tracks.Add((TrackKind.Relative, percentage.Percent));
-                continue;
-            }
-
-            if (HtmlValues.Measure(text, fontSize) is { } length && length.IsAbsolute && length.Points > 0)
-            {
-                tracks.Add((TrackKind.Constant, length.Points));
-                continue;
-            }
-
-            tracks.Add((TrackKind.Content, 0));
-        }
-
-        return tracks.Count > 0 ? tracks : [(TrackKind.Relative, 1)];
-    }
-
-    /// <summary>Splits a list of tracks on the spaces that are not inside brackets.</summary>
-    private static List<string> Pieces(string text)
-    {
-        var pieces = new List<string>();
-        var depth = 0;
-        var start = 0;
-
-        for (var i = 0; i < text.Length; i++)
-        {
-            switch (text[i])
-            {
-                case '(':
-                    depth++;
-                    break;
-                case ')' when depth > 0:
-                    depth--;
-                    break;
-                case ' ' or '\t' or '\n' or '\r' or ',' when depth == 0:
-                    if (i > start)
-                        pieces.Add(text[start..i]);
-
-                    start = i + 1;
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        if (start < text.Length)
-            pieces.Add(text[start..]);
-
-        return pieces;
     }
 }
