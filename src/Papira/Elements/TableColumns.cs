@@ -61,6 +61,9 @@ internal sealed partial class TableElement
     /// <summary>What stands before the first column and after the last: the border and padding of the table, or half the borders it shares.</summary>
     private (float Before, float After, float Spacing) HorizontalEdges()
     {
+        if (Collapsed && !_anyBorder)
+            return (0, 0, 0);
+
         if (Collapsed)
             return (_gridRows > 0 ? VerticalEdge(0, 0).Used / 2 : 0, _gridRows > 0 ? VerticalEdge(0, Columns.Count).Used / 2 : 0, 0);
 

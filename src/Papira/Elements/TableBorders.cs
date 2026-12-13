@@ -49,6 +49,12 @@ internal sealed partial class TableElement
 
     private bool Collapsed => Collapse && _owner.Length > 0;
 
+    /// <summary>
+    /// Whether any border that has a say where borders collapse takes room: of the table, a column, a row, one
+    /// of their groups or a cell. Where none does, every collapsed border is nothing, and none is worked out.
+    /// </summary>
+    private bool _anyBorder;
+
     /// <summary>Puts every cell where it stands in the whole grid, so that its neighbours can be found.</summary>
     private void BuildGrid()
     {
@@ -58,8 +64,16 @@ internal sealed partial class TableElement
             return;
 
         _owner = new int[_gridRows * columns];
+        _anyBorder = Border.Any || AnyBorder(HeaderCells) || AnyBorder(Cells) || AnyBorder(FooterCells) ||
+            AnyBorder(HeaderRows) || AnyBorder(BodyRows) || AnyBorder(FooterRows) || AnyBorder(ColumnBands);
+
+        // Where no border takes room, no cell is asked for its neighbours.
+        if (!_anyBorder)
+            return;
+
         Array.Fill(_owner, -1);
-        var cells = new List<(Section, int)>();
+        var cells = new (Section, int)[HeaderCells.Count + Cells.Count + FooterCells.Count];
+        var count = 0;
 
         foreach (var section in (Section[])[_header, _body, _footer])
         {
@@ -69,8 +83,8 @@ internal sealed partial class TableElement
                 if (cell.Cell.Missing)
                     continue;
 
-                var index = cells.Count;
-                cells.Add((section, i));
+                var index = count;
+                cells[count++] = (section, i);
                 for (var r = cell.Row; r < cell.Row + cell.RowSpan; r++)
                 {
                     for (var c = cell.Column; c < cell.Column + cell.ColumnSpan; c++)
@@ -79,7 +93,29 @@ internal sealed partial class TableElement
             }
         }
 
-        _cellOf = [.. cells];
+        _cellOf = cells;
+    }
+
+    private static bool AnyBorder(List<TableCell> cells)
+    {
+        foreach (var cell in cells)
+        {
+            if (cell.Border.Any)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool AnyBorder(List<TableBand> bands)
+    {
+        foreach (var band in bands)
+        {
+            if (band.Border.Any || band.GroupBorder.Any)
+                return true;
+        }
+
+        return false;
     }
 
     private int Owner(int row, int column) => _owner[(row * Columns.Count) + column];
@@ -239,6 +275,10 @@ internal sealed partial class TableElement
     /// </summary>
     private void ComputeInsets(Section section)
     {
+        // Collapsed borders that are all nothing leave the content of every cell at the edge of its box.
+        if (Collapsed && !_anyBorder)
+            return;
+
         section.Insets = new float[section.Cells.Length * 4];
         for (var i = 0; i < section.Cells.Length; i++)
         {
@@ -295,7 +335,7 @@ internal sealed partial class TableElement
         _strokes.Clear();
         var columns = Columns.Count;
         var rows = _placed;
-        if (rows.Count == 0)
+        if (rows.Count == 0 || !_anyBorder)
             return;
 
         for (var i = 0; i <= rows.Count; i++)

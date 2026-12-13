@@ -73,7 +73,9 @@ internal sealed partial class HtmlComposer
             body.RemoveAt(0);
         }
 
-        var columns = Math.Max(1, Math.Max(GridColumns(header), Math.Max(GridColumns(body), GridColumns(footer))));
+        // Counting the columns settles the style of every cell, which laying the cells out reads again.
+        var cellStyles = new Dictionary<HtmlNode, Dictionary<string, string>>();
+        var columns = Math.Max(1, Math.Max(GridColumns(header, cellStyles), Math.Max(GridColumns(body, cellStyles), GridColumns(footer, cellStyles))));
         var fontSize = style.FontSize;
         var color = style.Color ?? Colors.Black;
 
@@ -118,9 +120,9 @@ internal sealed partial class HtmlComposer
             attribute > 0,
             declarations.GetValueOrDefault("empty-cells"));
 
-        Rows(table.HeaderCells, table.HeaderRows, header, columns, style, settings);
-        Rows(table.Cells, table.BodyRows, body, columns, style, settings);
-        Rows(table.FooterCells, table.FooterRows, footer, columns, style, settings);
+        Rows(table.HeaderCells, table.HeaderRows, header, columns, style, settings, cellStyles);
+        Rows(table.Cells, table.BodyRows, body, columns, style, settings, cellStyles);
+        Rows(table.FooterCells, table.FooterRows, footer, columns, style, settings, cellStyles);
 
         if (caption != null)
             Caption(table, caption, style, declarations);
@@ -193,9 +195,9 @@ internal sealed partial class HtmlComposer
     /// <summary>
     /// How many columns the rows need: a cell goes to the first place no span from above has taken, so a
     /// row under cells that reach down through it can need more columns than it has cells, as a browser
-    /// lays it out.
+    /// lays it out. The declarations of each cell are kept in <paramref name="cellStyles"/>.
     /// </summary>
-    private int GridColumns(List<Row> rows)
+    private int GridColumns(List<Row> rows, Dictionary<HtmlNode, Dictionary<string, string>> cellStyles)
     {
         var occupied = new List<int>();
         var columns = 0;
@@ -208,7 +210,12 @@ internal sealed partial class HtmlComposer
             var column = 0;
             foreach (var cell in rows[r].Node.Children)
             {
-                if (!IsCell(cell) || Display(cell) == "none")
+                if (!IsCell(cell))
+                    continue;
+
+                var declarations = Declarations(cell);
+                cellStyles[cell] = declarations;
+                if (declarations.GetValueOrDefault("display") == "none")
                     continue;
 
                 while (column < occupied.Count && occupied[column] > r)
@@ -387,7 +394,9 @@ internal sealed partial class HtmlComposer
     /// Writes the cells of the rows in the order the table expects them, filling the places a short row
     /// leaves empty so that the columns still line up, and says what each row and its group look like.
     /// </summary>
-    private void Rows(List<TableCell> cells, List<TableBand> bands, List<Row> rows, int columns, HtmlStyle style, in TableSettings settings)
+    private void Rows(
+        List<TableCell> cells, List<TableBand> bands, List<Row> rows, int columns, HtmlStyle style, in TableSettings settings,
+        Dictionary<HtmlNode, Dictionary<string, string>> cellStyles)
     {
         var group = default(RowGroup);
         var occupied = new int[columns];
@@ -461,7 +470,7 @@ internal sealed partial class HtmlComposer
                         continue;
 
                     // The style of the cell is settled once, for whether it is displayed and for the cell itself.
-                    var cellDeclarations = Declarations(child);
+                    var cellDeclarations = cellStyles.TryGetValue(child, out var settled) ? settled : Declarations(child);
                     if (cellDeclarations.GetValueOrDefault("display") == "none")
                         continue;
 
@@ -706,6 +715,10 @@ internal sealed partial class HtmlComposer
     /// </summary>
     private static TableBorders Sides(Dictionary<string, string> declarations, float fontSize, Color current)
     {
+        // Nothing declared, nothing drawn: every side is as it is when nothing is said of it.
+        if (declarations.Count == 0)
+            return Uniform(MediumBorder, TableBorderStyle.None, current);
+
         Span<float> widths = [MediumBorder, MediumBorder, MediumBorder, MediumBorder];
         Span<TableBorderStyle> styles = [TableBorderStyle.None, TableBorderStyle.None, TableBorderStyle.None, TableBorderStyle.None];
         Span<Color> colors = [current, current, current, current];

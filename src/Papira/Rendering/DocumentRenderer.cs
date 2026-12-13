@@ -255,9 +255,11 @@ internal static class DocumentRenderer
                 if (content.Kind != SpacePlanKind.Partial)
                     break;
 
-                // Nothing left after a trailing page break: don't emit an empty page.
+                // Nothing left after a trailing page break: don't emit an empty page. What is left is measured
+                // as the next page lays it out, which goes on to draw it from what this finds.
                 continued = true;
                 context.AfterBreak = true;
+                context.PageNumber = pages.Count + 1;
                 var rest = page.ContentSlot.Measure(body, context);
                 context.AfterBreak = false;
                 if (rest.IsEmpty)

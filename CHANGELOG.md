@@ -215,10 +215,13 @@ only grows: code written for any 1.x release builds against this one unchanged.
   named only by the `TextStyle` around a container of markup is no longer loaded from the markup's
   `@font-face`; register it with `HtmlOptions.Font` instead.
 - Text from markup is broken into words that are shaped once and reused, and a table is planned once per
-  page rather than at every measure. Text from the fluent API lays out about 5% faster than in 1.5. Markup
-  does more than it did — bidirectional text, inline boxes, the cascade of a browser — and costs more for
-  it: three pages of paragraphs take about 2 ms, some 15% longer than in 1.5, and a table of 200 rows,
-  whose columns are now sized the way CSS sizes them, about 2.3 ms, some 40% longer.
+  page rather than at every measure. Plain text takes a shorter path through line breaking and shaping,
+  and an element with no style of its own, as most cells of a table are, skips the cascade and the box
+  around it. Text from the fluent API lays out about 18% faster than in 1.5, and three pages of markup
+  paragraphs about 4% faster, though markup now does more: bidirectional text, inline boxes, the cascade
+  of a browser. A table of 200 rows takes about 1.7 ms, some 10% longer than in 1.5, because its columns
+  are now sized the way CSS sizes them, from the narrowest each can be as well as the widest. Each case
+  allocates less memory than in 1.5.
 - **Browser defaults follow Chrome's**: `<dt>` is no longer bold, links are #0000EE and only `a[href]` is
   one, a narrower `<hr>` is centred, `<dfn>` is italic, `<mark>` text black, `<nobr>` does not wrap and
   `abbr[title]` is underlined with dots.

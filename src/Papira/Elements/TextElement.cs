@@ -435,7 +435,7 @@ internal sealed class TextElement : Element
     private byte[] _levelOf = [];
     private int[] _cluster = [];
     private ushort[] _clusterLength = [];
-    private float[] _offsetX = [];   // where positioning moves the glyph, in points
+    private float[] _offsetX = [];   // where positioning moves the glyph, in points; empty until a glyph is moved
     private float[] _offsetY = [];
     private int[] _visual = [];    // scratch: the order the glyphs of one line are drawn in
     private int _length;
@@ -533,7 +533,7 @@ internal sealed class TextElement : Element
         _hasDynamic = false;
 
         CollectCharacters(context, paragraphStyle);
-        _strut = Strut ? new ResolvedTextStyle(paragraphStyle) : null;
+        _strut = Strut ? StrutStyle(paragraphStyle) : null;
 
         var text = _text.AsSpan(0, _textLength);
         _bidi = !_plainDirection || Direction == TextDirection.RightToLeft;
@@ -572,6 +572,23 @@ internal sealed class TextElement : Element
         FindFloats();
         if (_hasBoxes)
             FindBoxGlyphs();
+    }
+
+    /// <summary>
+    /// The style every line of the paragraph is as tall as. The text of a paragraph is mostly in the
+    /// paragraph's own style, whose resolved style is then taken as it is: only how far it reaches above
+    /// and below the baseline is read from it, which raising the text does not change. Only the first few
+    /// styles are looked at, so that a paragraph of many spans does not compare them all.
+    /// </summary>
+    private ResolvedTextStyle StrutStyle(TextStyle paragraphStyle)
+    {
+        for (var i = 0; i < Math.Min(_styles.Count, 4); i++)
+        {
+            if (paragraphStyle.Equals(_spanStyles[i]))
+                return _styles[i];
+        }
+
+        return new ResolvedTextStyle(paragraphStyle);
     }
 
     /// <summary>
@@ -765,7 +782,8 @@ internal sealed class TextElement : Element
                 continue;
             }
 
-            var textStyle = Spans[s].Style.InheritFrom(paragraphStyle);
+            // A span in the paragraph's own style, as most are, comes to what the paragraph does.
+            var textStyle = ReferenceEquals(Spans[s].Style, ParagraphStyle) ? paragraphStyle : Spans[s].Style.InheritFrom(paragraphStyle);
             var primary = AddStyle(new ResolvedTextStyle(textStyle), textStyle, s);
             _lastSpanStyle = primary;
 
@@ -797,6 +815,20 @@ internal sealed class TextElement : Element
             // Only the shaper can ask the font for features, so text that wants them is shaped even
             // where it is plain enough to be drawn as it is written.
             _hasComplexScript |= resolved.Features != null || resolved.ShapesLigatures;
+
+            // Most text is printable ASCII, none of which is ignored, belongs to a script, reads right to
+            // left or breaks softly: it is copied as it is, without asking each character what it is.
+            var chars = texts[s].AsSpan();
+            if (smallCaps < 0 && !chars.ContainsAnyExceptInRange(' ', '~'))
+            {
+                var copied = _text.AsSpan(n, chars.Length);
+                for (var i = 0; i < chars.Length; i++)
+                    copied[i] = chars[i];
+
+                _spanStyleOf.AsSpan(n, chars.Length).Fill(primary);
+                n += chars.Length;
+                continue;
+            }
 
             foreach (var rune in texts[s].EnumerateRunes())
             {
@@ -1038,22 +1070,26 @@ internal sealed class TextElement : Element
             _charStyle[i] = primary;
             _charGlyph[i] = 0;
 
-            // A character that is never drawn keeps the font of its span: looking for another font for a
-            // joiner or a presentation selector would only cut the text around it into separate runs.
-            if (codepoint is '\n' or ObjectCharacter || IsJoiner(codepoint))
-                continue;
-
-            if (IsSoftBreak(codepoint))
+            // Printable ASCII, which most text is, holds none of the characters looked for here.
+            if (!IsPrintableAscii(codepoint))
             {
-                var style = primary;
-                _charGlyph[i] = codepoint switch
+                // A character that is never drawn keeps the font of its span: looking for another font for a
+                // joiner or a presentation selector would only cut the text around it into separate runs.
+                if (codepoint is '\n' or ObjectCharacter || IsJoiner(codepoint))
+                    continue;
+
+                if (IsSoftBreak(codepoint))
                 {
-                    SoftHyphen => HyphenGlyph(ref style),
-                    '\t' => _styles[primary].Font.Font.GetGlyph(' '),
-                    _ => 0,
-                };
-                _charStyle[i] = style;
-                continue;
+                    var style = primary;
+                    _charGlyph[i] = codepoint switch
+                    {
+                        SoftHyphen => HyphenGlyph(ref style),
+                        '\t' => _styles[primary].Font.Font.GetGlyph(' '),
+                        _ => 0,
+                    };
+                    _charStyle[i] = style;
+                    continue;
+                }
             }
 
             if (primary != fontOf)
@@ -1097,6 +1133,15 @@ internal sealed class TextElement : Element
         {
             var codepoint = _text[end];
             var charStyle = _charStyle[end];
+
+            // A printable ASCII character in the style and at the level of the run belongs to no script
+            // and breaks nothing, so it continues the run.
+            if (IsPrintableAscii(codepoint) && charStyle == style && _charLevels[end] == level)
+            {
+                end++;
+                continue;
+            }
+
             if (codepoint is '\n' or ObjectCharacter || IsSoftBreak(codepoint) || _charLevels[end] != level || (charStyle != style && !ShapesAlike(charStyle, style)))
                 break;
 
@@ -1190,7 +1235,7 @@ internal sealed class TextElement : Element
                     }
                 }
 
-                ApplyKerning(first, _length);
+                KernRun(first, _length, style);
                 return;
             }
 
@@ -1246,7 +1291,30 @@ internal sealed class TextElement : Element
                 return;
         }
 
-        ApplyKerning(first, _length);
+        KernRun(first, _length, style);
+    }
+
+    /// <summary>
+    /// <see cref="ApplyKerning"/> for the glyphs of one run, which holds no line break and no place to break
+    /// that is not drawn, and whose styles all share the font, the size and the kerning of <paramref name="style"/>.
+    /// </summary>
+    private void KernRun(int start, int end, ResolvedTextStyle style)
+    {
+        var kerning = style.Font.Font.Kerning;
+        if (kerning.IsEmpty || !style.Kerning || end - start < 2)
+            return;
+
+        var pairs = KerningTable.ThreadCache;
+        var scale = style.Scale;
+        for (var i = start; i + 1 < end; i++)
+        {
+            var value = kerning.Get(_glyphs[i], _glyphs[i + 1], pairs);
+            if (value == 0)
+                continue;
+
+            _kerning[i] = (short)Math.Clamp(_kerning[i] + value, short.MinValue, short.MaxValue);
+            _advances[i] += value * scale;
+        }
     }
 
     /// <summary>
@@ -1336,8 +1404,9 @@ internal sealed class TextElement : Element
             if (glyph == 0 && codepoint != '\n' && !IsSoftBreak(codepoint))
                 continue;
 
-            _offsetX[length] = 0;
-            _offsetY[length] = 0;
+            if (_offsetX.Length > 0)
+                (_offsetX[length], _offsetY[length]) = (0, 0);
+
             _glyphs[length] = glyph;
             _codepoints[length] = codepoint;
             _advances[length] = font.GetAdvance(glyph) * scale + letterSpacing;
@@ -1363,8 +1432,13 @@ internal sealed class TextElement : Element
         if (_length == _glyphs.Length)
             GrowGlyphs(_length + 1);
 
-        _offsetX[_length] = offsetX;
-        _offsetY[_length] = offsetY;
+        // Most text has no glyph the font moves off the line, and keeps no room for where it would.
+        if (_offsetX.Length == 0 && (offsetX != 0 || offsetY != 0))
+            (_offsetX, _offsetY) = (new float[_glyphs.Length], new float[_glyphs.Length]);
+
+        if (_offsetX.Length > 0)
+            (_offsetX[_length], _offsetY[_length]) = (offsetX, offsetY);
+
         _hasOffsets |= offsetX != 0 || offsetY != 0;
         _glyphs[_length] = glyph;
         _codepoints[_length] = _text[cluster];
@@ -1393,8 +1467,7 @@ internal sealed class TextElement : Element
             _levelOf = new byte[characters];
             _cluster = new int[characters];
             _clusterLength = new ushort[characters];
-            _offsetX = new float[characters];
-            _offsetY = new float[characters];
+            (_offsetX, _offsetY) = _offsetX.Length > 0 ? (new float[characters], new float[characters]) : ([], []);
             _visual = new int[characters];
         }
     }
@@ -1411,8 +1484,11 @@ internal sealed class TextElement : Element
         Array.Resize(ref _levelOf, capacity);
         Array.Resize(ref _cluster, capacity);
         Array.Resize(ref _clusterLength, capacity);
-        Array.Resize(ref _offsetX, capacity);
-        Array.Resize(ref _offsetY, capacity);
+        if (_offsetX.Length > 0)
+        {
+            Array.Resize(ref _offsetX, capacity);
+            Array.Resize(ref _offsetY, capacity);
+        }
         Array.Resize(ref _visual, capacity);
     }
 
@@ -1426,6 +1502,8 @@ internal sealed class TextElement : Element
     /// that only tell the bidirectional algorithm which way the text around them reads.
     /// </summary>
     private static bool IsJoiner(int codepoint) => codepoint is 0x200C or 0x200D or 0xFE0E or 0xFE0F || TextShaper.IsDirectionMark(codepoint);
+
+    private static bool IsPrintableAscii(int codepoint) => (uint)(codepoint - ' ') <= '~' - ' ';
 
     private static bool IsIgnorable(int cp) =>
         cp is '\r' or (>= 0x2060 and <= 0x2064) or (>= 0xFE00 and <= 0xFE0D) or 0xFEFF;
@@ -1523,7 +1601,8 @@ internal sealed class TextElement : Element
     private void EnsureLines(float maxWidth, LayoutContext context)
     {
         _aroundFloats = false;
-        SizeAtoms(maxWidth, context);
+        if (_hasAtoms)
+            SizeAtoms(maxWidth, context);
         if (_linesStart == _resumeAt && Math.Abs(_linesWidth - maxWidth) < Size.Epsilon)
             return;
 
@@ -1568,6 +1647,13 @@ internal sealed class TextElement : Element
     /// </summary>
     private int BreakLine(int start, float room, float lineIndent, out int end, out bool hardBreak, out int hang)
     {
+        if (!_hasAtoms && !_hasTabs && !_hasClones && !_hasWrapRules && !_hasObjects)
+        {
+            var next = BreakPlainLine(start, room, out end, out hardBreak);
+            hang = end;
+            return next;
+        }
+
         var i = start;
         var lastBreak = -1;
         float width = _hasClones ? CloneEdges(start, starts: true) : 0;
@@ -1669,6 +1755,71 @@ internal sealed class TextElement : Element
         else
         {
             while (i < _length && _codepoints[i] == ' ' && !SpaceTakesRoom(i))
+                i++; // spaces at a soft break are not carried to the next line
+        }
+
+        return i;
+    }
+
+    /// <summary>
+    /// <see cref="BreakLine"/> for the text most paragraphs hold: glyphs and nothing else, with no box, tab
+    /// or rule about wrapping among them. It breaks where that does, without asking at every glyph about
+    /// what such text never holds.
+    /// </summary>
+    private int BreakPlainLine(int start, float room, out int end, out bool hardBreak)
+    {
+        var codepoints = _codepoints;
+        var advances = _advances;
+        var length = _length;
+        var i = start;
+        var lastBreak = -1;
+        float width = 0;
+        hardBreak = false;
+        _brokeWord = false;
+
+        while (i < length)
+        {
+            var cp = codepoints[i];
+            if (cp == '\n')
+            {
+                hardBreak = true;
+                break;
+            }
+
+            var advance = advances[i];
+            if (i > start && width + advance > room + Size.Epsilon && cp is not (' ' or '\t'))
+            {
+                if (lastBreak > start)
+                    i = lastBreak;
+                else
+                    _brokeWord = true;
+
+                break;
+            }
+
+            width += advance;
+            i++;
+
+            // A soft hyphen is only a place to break where the hyphen it then shows still fits.
+            if (IsBreakChar(cp) &&
+                (cp != SoftHyphen || _glyphs[i - 1] == 0 || width + Advance(_styles[_styleOf[i - 1]], _glyphs[i - 1]) <= room + Size.Epsilon))
+            {
+                lastBreak = i;
+            }
+        }
+
+        end = i;
+        var keep = KeepTrailingSpace && i >= length;
+        while (end > start && codepoints[end - 1] == ' ' && !keep)
+            end--;
+
+        if (hardBreak)
+        {
+            i++; // consume '\n'
+        }
+        else
+        {
+            while (i < length && codepoints[i] == ' ')
                 i++; // spaces at a soft break are not carried to the next line
         }
 

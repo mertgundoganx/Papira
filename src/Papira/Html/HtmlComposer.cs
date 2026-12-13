@@ -31,6 +31,24 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
     /// <summary>The elements that have already been given their marker and what a rule puts before or after them.</summary>
     private readonly HashSet<HtmlNode> _generated = [];
 
+    /// <summary>
+    /// Where a paragraph's writer puts together a piece of text as it writes it. Each piece is finished
+    /// before the next is begun, whichever paragraph it is in, so one does for every writer rather than
+    /// each paragraph growing its own.
+    /// </summary>
+    private readonly StringBuilder _pieces = new();
+
+    /// <summary>
+    /// What the blocks being laid out were split into, one list for each that is open, innermost last. A
+    /// block hands its list back emptied when it is done, for the next block as deep as it.
+    /// </summary>
+    private readonly List<List<Flow>> _splits = [];
+
+    private int _openSplits;
+
+    /// <summary>The elements displayed as their contents that a split is looking through, outermost first.</summary>
+    private readonly List<HtmlNode> _through = [];
+
     public void Compose(IContainer container, HtmlNode root)
     {
         // The root's own rem are those of the size the markup starts from; once its size is known, every
@@ -88,8 +106,9 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
         if (options.HasFonts)
             container = container.DefaultTextStyle(TextStyle.Default with { MarkupFonts = options.Fonts });
 
-        var body = Find(root, "body") ?? root;
-        var document = DocumentElement(root);
+        var found = Find(root, "body");
+        var body = found ?? root;
+        var document = DocumentElement(root, found);
         Count(root, document, body);
 
         var style = new HtmlStyle
@@ -190,8 +209,11 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
     /// the &lt;html&gt; a browser would give it. Markup with no body either is a piece of a page, whose node
     /// above is taken as the body, and has no root apart from it.
     /// </summary>
-    private static HtmlNode? DocumentElement(HtmlNode root) =>
-        Find(root, "html") ?? (Find(root, "body") is { } body && body != root ? root : null);
+    private static HtmlNode? DocumentElement(HtmlNode root) => DocumentElement(root, Find(root, "body"));
+
+    /// <summary><see cref="DocumentElement(HtmlNode)"/> for markup whose &lt;body&gt; has been looked for already.</summary>
+    private static HtmlNode? DocumentElement(HtmlNode root, HtmlNode? body) =>
+        Find(root, "html") ?? (body != null && body != root ? root : null);
 
     private void CollectStyles(HtmlNode node)
     {
@@ -333,7 +355,25 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
         var inherited = _inherited is { } given && given.Node == node ? given.Run : (MarginRun?)null;
         _inherited = null;
 
-        var groups = Split(node);
+        if (_openSplits == _splits.Count)
+            _splits.Add([]);
+
+        var groups = _splits[_openSplits++];
+        try
+        {
+            Split(node, groups, _through, 0);
+            Stack(container, node, style, groups, inherited);
+        }
+        finally
+        {
+            groups.Clear();
+            _openSplits--;
+        }
+    }
+
+    /// <summary>The blocks and runs of text a box was split into, laid out one under another.</summary>
+    private void Stack(IContainer container, HtmlNode node, HtmlStyle style, List<Flow> groups, MarginRun? inherited)
+    {
         var (clearsBefore, clearsAfter) = _floats ? (node.ClearsBefore, node.ClearsAfter) : default;
         var run = inherited ?? new MarginRun { QuirkyStart = QuirkyContainer(node) };
         if (groups.Count == 0 && clearsBefore == ClearSides.None && clearsAfter == ClearSides.None)
@@ -342,41 +382,38 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
             return;
         }
 
-        container.Column(column =>
+        // The column is filled before it takes its place, as Column(...) does it, without a delegate.
+        var column = new ColumnDescriptor();
+        if (Clearance(clearsBefore) is { } before)
+            column.Item().Assign(before);
+
+        // The space between two blocks is the larger of the two margins that meet, not their sum:
+        // that is how CSS collapses them, and why a heading after a paragraph is not pushed twice.
+        for (var i = 0; i < groups.Count; i++)
         {
-            if (Clearance(clearsBefore) is { } before)
-                column.Item().Assign(before);
-
-            // The space between two blocks is the larger of the two margins that meet, not their sum:
-            // that is how CSS collapses them, and why a heading after a paragraph is not pushed twice.
-            for (var i = 0; i < groups.Count; i++)
+            var group = groups[i];
+            if (group.Through != null)
             {
-                var group = groups[i];
-                if (group.Through != null)
-                {
-                    // What an element displayed as its contents holds is laid out where the element stands.
-                    var current = run;
-                    Through(group, style, inner => current = group.Block is { } inside ? Block(column, inside, inner, current) : Flowed(column, group, inner, current));
-                    run = current;
-                }
-                else if (group.Block is { } block)
-                {
-                    run = Block(column, block, style, run);
-                }
-                else
-                {
-                    BeginLine(column);
-                    Line(Lined(column, run), group.Inline!, style);
-                    run = default;
-                }
+                run = ThroughBlock(column, group, style, run);
             }
+            else if (group.Block is { } block)
+            {
+                run = Block(column, block, style, run);
+            }
+            else
+            {
+                BeginLine(column);
+                Line(Lined(column, run), group.Inline!, style);
+                run = default;
+            }
+        }
 
-            // What a rule puts after the content, empty but clearing the floats inside the element, takes
-            // the element down to their foot.
-            if (Clearance(clearsAfter) is { } after)
-                column.Item().Assign(after);
-        });
+        // What a rule puts after the content, empty but clearing the floats inside the element, takes
+        // the element down to their foot.
+        if (Clearance(clearsAfter) is { } after)
+            column.Item().Assign(after);
 
+        container.Assign(column.Element);
         Finish();
 
         void Finish()
@@ -386,6 +423,14 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
             else
                 Settle(QuirkyContainer(node) ? run with { Set = run.Plain } : run);
         }
+    }
+
+    /// <summary>What an element displayed as its contents holds, laid out where the element stands.</summary>
+    private MarginRun ThroughBlock(ColumnDescriptor column, Flow group, HtmlStyle style, MarginRun run)
+    {
+        var current = run;
+        Through(group, style, inner => current = group.Block is { } inside ? Block(column, inside, inner, current) : Flowed(column, group, inner, current));
+        return current;
     }
 
     /// <summary>
@@ -414,14 +459,6 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
     /// </summary>
     private readonly record struct Flow(HtmlNode? Block, List<HtmlNode>? Inline, HtmlNode[]? Through = null);
 
-    /// <summary>Splits the children into blocks and the runs of text between them.</summary>
-    private List<Flow> Split(HtmlNode node)
-    {
-        var groups = new List<Flow>();
-        Split(node, groups, [], 0);
-        return groups;
-    }
-
     /// <summary>A run of text found inside an element displayed as its contents, which ends the margins above it.</summary>
     private MarginRun Flowed(ColumnDescriptor column, Flow group, HtmlStyle style, MarginRun run)
     {
@@ -444,7 +481,11 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
             if (child.Tag is "head" or "script" or "style" or "title" or "meta" or "link" or "col" or "colgroup")
                 continue;
 
-            if (!child.IsText && depth < MaxContentsDepth && Display(child) == "contents" && IsBlock(child))
+            // The style of an element is settled once here, for whether it is looked through and whether it
+            // is a block: an element that holds no others is settled anew each time it is asked for.
+            var declarations = child.IsText ? null : StyleOf(child);
+            var block = declarations != null && IsBlock(child, declarations);
+            if (block && depth < MaxContentsDepth && declarations!.GetValueOrDefault("display") == "contents")
             {
                 if (run != null)
                 {
@@ -469,7 +510,7 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
                 continue;
             }
 
-            if (IsBlock(child))
+            if (block)
             {
                 if (run != null)
                 {
@@ -505,13 +546,11 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
         return node.Children.Exists(HasText);
     }
 
-    private bool IsBlock(HtmlNode node)
+    private bool IsBlock(HtmlNode node) => !node.IsText && IsBlock(node, StyleOf(node));
+
+    /// <summary><see cref="IsBlock(HtmlNode)"/> for an element whose <paramref name="declarations"/> are already settled.</summary>
+    private bool IsBlock(HtmlNode node, Dictionary<string, string> declarations)
     {
-        if (node.IsText)
-            return false;
-
-        var declarations = StyleOf(node);
-
         // An element placed against its container is a block of its own, whatever it would otherwise be:
         // it is taken out of the flow, and only a block can be.
         if (declarations.GetValueOrDefault("position") is "absolute" or "fixed" || RunsIntoMargins(declarations))
@@ -832,7 +871,7 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
     {
         if (Counter(node) is { } total && !node.Children.Exists(HasText))
         {
-            container.Text(text => new InlineWriter(text).Counter(total, style));
+            container.Text(text => new InlineWriter(text, _pieces).Counter(total, style));
             return;
         }
 
@@ -1075,10 +1114,12 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
 
             // Every line is as tall as a line of the block's own text, as a browser's lines are; the first
             // line of the block is indented, and only that one, not one that follows a box in the line.
-            text.Paragraph(style.ToTextStyle(), style.Indent, Resolved(style.AlignLast, style.AlignLastLogical, direction), style.Ellipsis);
+            var paragraphStyle = style.ToTextStyle();
+            text.Paragraph(paragraphStyle, style.Indent, Resolved(style.AlignLast, style.AlignLastLogical, direction), style.Ellipsis);
             text.KeepLines(style.Orphans, style.Widows);
 
-            var writer = new InlineWriter(text) { SkipLeadingNewline = preformatted };
+            var writer = new InlineWriter(text, _pieces) { SkipLeadingNewline = preformatted };
+            writer.Styled(style, paragraphStyle);
             var overridden = BlockOverride(style);
             if (overridden is { } opening)
                 writer.OpenMarks(opening.Open);
@@ -1339,9 +1380,9 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
     /// way a browser does, so that markup indented for reading does not come out full of gaps — unless
     /// <c>white-space</c> says to keep them.
     /// </summary>
-    private sealed class InlineWriter(TextDescriptor text)
+    private sealed class InlineWriter(TextDescriptor text, StringBuilder builder)
     {
-        private readonly StringBuilder _builder = new();
+        private readonly StringBuilder _builder = builder;
         private HtmlStyle? _spaceStyle;
         private bool _pendingSpace;
 
@@ -1374,6 +1415,25 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
 
         /// <summary>Whether the line break the text starts with is dropped, as it is right after &lt;pre&gt;.</summary>
         public bool SkipLeadingNewline { get; set; }
+
+        /// <summary>
+        /// The style text was last written in, and the text style made of it. The pieces of a paragraph are
+        /// mostly in one style, the paragraph's own above all, whose text style is then made once rather than
+        /// for every piece. The style of an element is settled before any of its text is written.
+        /// </summary>
+        private HtmlStyle? _styled;
+        private TextStyle? _textStyle;
+
+        /// <summary>Says that <paramref name="textStyle"/> is what <paramref name="style"/> makes, as the paragraph has made it already.</summary>
+        public void Styled(HtmlStyle style, TextStyle textStyle) => (_styled, _textStyle) = (style, textStyle);
+
+        private TextStyle TextStyleOf(HtmlStyle style)
+        {
+            if (!ReferenceEquals(style, _styled) || _textStyle == null)
+                (_styled, _textStyle) = (style, style.ToTextStyle());
+
+            return _textStyle;
+        }
 
         public void Write(string raw, HtmlStyle style)
         {
@@ -1452,7 +1512,10 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
                 _builder.Append(ch);
             }
 
-            if (_builder.Length > 0)
+            // Text that had no spaces to run together, as most text has, is written as it came rather than copied.
+            if (_builder.Length == raw.Length && raw.AsSpan().IndexOfAny('\t', '\n', '\r') < 0 && !raw.Contains('\f'))
+                Add(raw, style, _box);
+            else if (_builder.Length > 0)
                 Add(_builder.ToString(), style, _box);
         }
 
@@ -1567,7 +1630,7 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
                 AtomAnchor = anchor,
                 AtomRaise = raise,
                 AtomBaseline = baseline,
-                Style = around.ToTextStyle(),
+                Style = TextStyleOf(around),
                 Box = _box,
                 Uri = around.LinkUri,
                 Section = around.LinkUri == null ? around.LinkSection : null,
@@ -1597,7 +1660,7 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
                 return;
             }
 
-            text.Span(marks).Style(style.ToTextStyle());
+            text.Span(marks).Style(TextStyleOf(style));
         }
 
         /// <summary>Writes the marks of the elements whose first letter is about to be written.</summary>
@@ -1606,7 +1669,7 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
             if (_opening is not { Count: > 0 })
                 return;
 
-            text.Span(string.Concat(_opening)).Style(style.ToTextStyle());
+            text.Span(string.Concat(_opening)).Style(TextStyleOf(style));
             _opening.Clear();
         }
 
@@ -1624,7 +1687,7 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
             FlushBreak();
             WriteOpening(style);
             var span = total ? text.TotalPages() : text.CurrentPageNumber();
-            span.Style(style.ToTextStyle());
+            span.Style(TextStyleOf(style));
             text.Element.Spans[^1].Box = _box;
             _afterSpace = false;
             _any = true;
@@ -1679,7 +1742,7 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
             _pendingSpace = false;
             CloseWaiting();
             if (_pendingBreak && !_content)
-                text.Span(string.Empty).Style(style.ToTextStyle());
+                text.Span(string.Empty).Style(TextStyleOf(style));
 
             _pendingBreak = false;
         }
@@ -1701,7 +1764,7 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
             if (value != " ")
                 WriteOpening(style);
 
-            var span = text.Span(value).Style(style.ToTextStyle());
+            var span = text.Span(value).Style(TextStyleOf(style));
             if (style.LinkUri != null)
                 span.Hyperlink(style.LinkUri);
             else if (style.LinkSection != null)
@@ -1890,6 +1953,18 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
 
         if (node?.Attribute("lang") is { Length: > 0 } language && Culture(language) is { } culture)
             style.Language = culture;
+
+        // An element nothing is declared for, as most cells and rows of a table are, inherits all there is,
+        // and starts afresh only what is not inherited: what follows comes to that.
+        if (declarations.Count == 0)
+        {
+            if (node?.Tag == "table" && style.BlockAlign != null)
+                (style.Align, style.AlignLogical, style.BlockAlign) = (null, false, null);
+
+            style.Bidi = UnicodeBidi.Normal;
+            style.Ellipsis = false;
+            return style;
+        }
 
         if (declarations.TryGetValue("font-size", out var size))
             style.FontSize = FontSize(size, parent.FontSize, ref style);
@@ -2098,6 +2173,19 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
     /// <summary>What the element draws around its content.</summary>
     private HtmlBox Box(Dictionary<string, string> declarations, HtmlStyle style, HtmlNode node)
     {
+        // An element nothing is declared for, as most cells and rows of a table are, has a box that adds
+        // nothing around its content: what follows comes to that, without reading a property of it.
+        if (declarations.Count == 0)
+        {
+            return new HtmlBox
+            {
+                BorderColor = Colors.Grey.Medium,
+                Opacity = 1,
+                Hidden = node.Attributes?.ContainsKey("hidden") == true,
+                Root = RootOf(declarations, node),
+            };
+        }
+
         var size = style.FontSize;
         var margin = Sides(declarations, "margin", size);
         var padding = Sides(declarations, "padding", size);

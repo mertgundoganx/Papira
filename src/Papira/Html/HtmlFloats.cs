@@ -36,22 +36,29 @@ internal sealed partial class HtmlComposer
     /// </summary>
     private bool UsesFloats(HtmlNode root)
     {
-        foreach (var text in StyleText(root))
+        foreach (var sheet in _sheetTexts)
         {
-            if (text.Contains("float", StringComparison.OrdinalIgnoreCase))
+            if (sheet.Contains("float", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
 
+        // The style attributes and the align attributes are looked through in one pass over the document.
         var pending = new Stack<HtmlNode>();
         pending.Push(root);
         while (pending.Count > 0)
         {
             var node = pending.Pop();
+            if (node.Attribute("style") is { Length: > 0 } inline && inline.Contains("float", StringComparison.OrdinalIgnoreCase))
+                return true;
+
             if (node.Tag is "img" or "table" && FloatAlign(node.Attribute("align")) != null)
                 return true;
 
             foreach (var child in node.Children)
-                pending.Push(child);
+            {
+                if (!child.IsText)
+                    pending.Push(child);
+            }
         }
 
         return false;

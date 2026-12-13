@@ -471,6 +471,9 @@ internal sealed partial class TableElement : Element
         if (!Collapsed)
             return Border.Top.Used + PaddingTop;
 
+        if (!_anyBorder)
+            return 0;
+
         float widest = 0;
         for (var c = 0; c < Columns.Count; c++)
             widest = Math.Max(widest, HorizontalEdge(-1, firstGlobal, c).Used);
@@ -484,6 +487,9 @@ internal sealed partial class TableElement : Element
 
         if (!Collapsed)
             return Border.Bottom.Used + PaddingBottom;
+
+        if (!_anyBorder)
+            return 0;
 
         float widest = 0;
         for (var c = 0; c < Columns.Count; c++)
