@@ -81,6 +81,26 @@ internal sealed class GlyphSubstitution : LayoutTable
         }
     }
 
+    private static readonly uint[] LatinLigatures = [Tag("liga"), Tag("clig"), Tag("calt"), Tag("rlig")];
+
+    // Whether the font has ligatures or contextual forms for Latin text: 0 until asked, then 1 or 2.
+    private int _latinLigatures;
+
+    /// <summary>
+    /// Whether the font has ligatures or contextual forms for Latin text, which only the shaper forms. It is
+    /// asked for every span of text, so the answer is kept.
+    /// </summary>
+    public bool OffersLatinLigatures
+    {
+        get
+        {
+            if (_latinLigatures == 0)
+                _latinLigatures = !IsEmpty && LatinLigatures.Any(feature => Has(Tag("latn"), feature)) ? 1 : 2;
+
+            return _latinLigatures == 1;
+        }
+    }
+
     /// <summary>Applies the substitutions of a script to the buffer, stage by stage.</summary>
     public void Apply(uint script, uint[][] stages, ShapingBuffer buffer) => RunStages(script, stages, buffer);
 
@@ -218,6 +238,13 @@ internal sealed class GlyphSubstitution : LayoutTable
     /// <summary>Type 1: one glyph for another.</summary>
     private sealed class SingleSubtable(int[] coverage, ushort[]? glyphs, short delta) : LayoutSubtable
     {
+        public override int[]? Starts => coverage;
+
+        public override IEnumerable<int>? Produces => glyphs?.Select(glyph => (int)glyph) ??
+            Enumerable.Range(0, coverage.Length).Where(glyph => coverage[glyph] >= 0).Select(glyph => (glyph + delta) & 0xFFFF);
+
+        public override bool Mentions(ushort glyph) => Index(coverage, glyph) >= 0;
+
         public override bool WouldApply(ReadOnlySpan<ushort> input, bool zeroContext) =>
             input.Length == 1 && Index(coverage, input[0]) >= 0;
 
@@ -241,6 +268,14 @@ internal sealed class GlyphSubstitution : LayoutTable
     /// <summary>Type 2: one glyph becomes several.</summary>
     private sealed class MultipleSubtable(int[] coverage, ushort[][] sequences) : LayoutSubtable
     {
+        public override int[]? Starts => coverage;
+
+        public override IEnumerable<int>? Produces => sequences.SelectMany(sequence => sequence.Select(glyph => (int)glyph));
+
+        public override bool Mentions(ushort glyph) => Index(coverage, glyph) >= 0;
+
+        public override bool Lengthens => true;
+
         public override bool WouldApply(ReadOnlySpan<ushort> input, bool zeroContext) =>
             input.Length == 1 && Index(coverage, input[0]) >= 0;
 
@@ -250,7 +285,10 @@ internal sealed class GlyphSubstitution : LayoutTable
             if (index < 0 || index >= sequences.Length || sequences[index].Length == 0)
                 return 0;
 
-            buffer.Expand(position, sequences[index]);
+            // A run the font has already grown as far as it may stays as it is.
+            if (!buffer.Expand(position, sequences[index]))
+                return 0;
+
             return sequences[index].Length;
         }
     }
@@ -258,6 +296,12 @@ internal sealed class GlyphSubstitution : LayoutTable
     /// <summary>Type 3: a choice of glyphs, of which the first is taken.</summary>
     private sealed class AlternateSubtable(int[] coverage, ushort[] alternates) : LayoutSubtable
     {
+        public override int[]? Starts => coverage;
+
+        public override IEnumerable<int>? Produces => alternates.Select(glyph => (int)glyph);
+
+        public override bool Mentions(ushort glyph) => Index(coverage, glyph) >= 0;
+
         public override bool WouldApply(ReadOnlySpan<ushort> input, bool zeroContext) =>
             input.Length == 1 && Index(coverage, input[0]) >= 0;
 
@@ -275,6 +319,13 @@ internal sealed class GlyphSubstitution : LayoutTable
     /// <summary>Type 4: several glyphs become one.</summary>
     private sealed class LigatureSubtable(int[] coverage, Ligature[][] sets) : LayoutSubtable
     {
+        public override int[]? Starts => coverage;
+
+        public override IEnumerable<int>? Produces => sets.SelectMany(set => set.Select(ligature => (int)ligature.Glyph));
+
+        public override bool Mentions(ushort glyph) =>
+            Index(coverage, glyph) >= 0 || sets.Any(set => set.Any(ligature => Array.IndexOf(ligature.Components, glyph) >= 0));
+
         public override bool WouldApply(ReadOnlySpan<ushort> input, bool zeroContext)
         {
             var index = input.Length == 0 ? -1 : Index(coverage, input[0]);
@@ -300,7 +351,7 @@ internal sealed class GlyphSubstitution : LayoutTable
         public override int Apply(ILayoutEngine owner, ShapingBuffer buffer, int position, ushort flags, int markSet)
         {
             var index = Index(coverage, buffer[position].Glyph);
-            if (index < 0 || index >= sets.Length)
+            if (index < 0 || index >= sets.Length || !MayStart(owner, buffer, position, flags, markSet, sets[index]))
                 return 0;
 
             // One buffer for every ligature tried: memory taken on the stack inside the loop would only be
@@ -334,6 +385,26 @@ internal sealed class GlyphSubstitution : LayoutTable
             }
 
             return 0;
+        }
+
+        /// <summary>
+        /// Whether any ligature of the set can begin here. Most fail at their second glyph, which is nearly
+        /// always the very next one: where that one is neither skipped nor a joiner, it is the only glyph the
+        /// second component can be, and comparing it saves looking for the components of every ligature.
+        /// </summary>
+        private static bool MayStart(ILayoutEngine owner, ShapingBuffer buffer, int position, ushort flags, int markSet, Ligature[] set)
+        {
+            var next = position + 1;
+            if (next < buffer.Length && (buffer[next].JoinerKind != JoinerKind.None || owner.Skips(flags, markSet, buffer[next].Glyph)))
+                return true;
+
+            foreach (var ligature in set)
+            {
+                if (ligature.Components.Length == 0 || (next < buffer.Length && ligature.Components[0] == buffer[next].Glyph))
+                    return true;
+            }
+
+            return false;
         }
     }
 }

@@ -8,9 +8,10 @@ internal static class XmpMetadata
 {
     /// <summary>
     /// The packet for a document: its title and dates, the part of PDF/A it conforms to (zero when it is
-    /// not one) and, for a tagged document, that it declares itself accessible.
+    /// not one) and its level, for a tagged document that it declares itself accessible, and for an
+    /// e-invoice which profile its XML follows.
     /// </summary>
-    public static byte[] Create(DocumentMetadata metadata, DateTimeOffset date, int part, bool accessible = false)
+    public static byte[] Create(DocumentMetadata metadata, DateTimeOffset date, int part, char conformance = 'b', bool accessible = false, ElectronicInvoice? invoice = null)
     {
         var timestamp = date.ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture);
         var builder = new StringBuilder();
@@ -24,7 +25,7 @@ internal static class XmpMetadata
         if (part > 0)
         {
             builder.Append(CultureInfo.InvariantCulture, $"      <pdfaid:part>{part}</pdfaid:part>\n");
-            builder.Append("      <pdfaid:conformance>B</pdfaid:conformance>\n");
+            builder.Append(CultureInfo.InvariantCulture, $"      <pdfaid:conformance>{char.ToUpperInvariant(conformance)}</pdfaid:conformance>\n");
         }
 
         if (accessible)
@@ -32,14 +33,34 @@ internal static class XmpMetadata
 
         builder.Append("    </rdf:Description>\n");
 
+        if (invoice != null)
+        {
+            // Where receiving software looks to tell an e-invoice from any other file with XML in it.
+            builder.Append("""    <rdf:Description rdf:about="" xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#">""").Append('\n');
+            builder.Append("      <fx:DocumentType>INVOICE</fx:DocumentType>\n");
+            builder.Append(CultureInfo.InvariantCulture, $"      <fx:DocumentFileName>{invoice.FileName}</fx:DocumentFileName>\n");
+            builder.Append("      <fx:Version>1.0</fx:Version>\n");
+            builder.Append(CultureInfo.InvariantCulture, $"      <fx:ConformanceLevel>{invoice.ConformanceLevel}</fx:ConformanceLevel>\n");
+            builder.Append("    </rdf:Description>\n");
+        }
+
         // An archivable file has to declare every property it uses that the standard does not define,
-        // which is how the accessibility identifier is allowed to appear beside the archiving one.
-        if (accessible && part > 0)
+        // which is how the accessibility identifier and the invoice's are allowed to appear beside the
+        // archiving one.
+        var extended = part > 0 && (accessible || invoice != null);
+        if (extended)
         {
             builder.Append("""
                     <rdf:Description rdf:about="" xmlns:pdfaExtension="http://www.aiim.org/pdfa/ns/extension/" xmlns:pdfaSchema="http://www.aiim.org/pdfa/ns/schema#" xmlns:pdfaProperty="http://www.aiim.org/pdfa/ns/property#">
                       <pdfaExtension:schemas>
                         <rdf:Bag>
+
+                """);
+        }
+
+        if (extended && accessible)
+        {
+            builder.Append("""
                           <rdf:li rdf:parseType="Resource">
                             <pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI>
                             <pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix>
@@ -55,6 +76,54 @@ internal static class XmpMetadata
                               </rdf:Seq>
                             </pdfaSchema:property>
                           </rdf:li>
+
+                """);
+        }
+
+        if (extended && invoice != null)
+        {
+            // In the words of the schema Factur-X publishes.
+            builder.Append("""
+                          <rdf:li rdf:parseType="Resource">
+                            <pdfaSchema:schema>Factur-X PDFA Extension Schema</pdfaSchema:schema>
+                            <pdfaSchema:namespaceURI>urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#</pdfaSchema:namespaceURI>
+                            <pdfaSchema:prefix>fx</pdfaSchema:prefix>
+                            <pdfaSchema:property>
+                              <rdf:Seq>
+                                <rdf:li rdf:parseType="Resource">
+                                  <pdfaProperty:name>DocumentFileName</pdfaProperty:name>
+                                  <pdfaProperty:valueType>Text</pdfaProperty:valueType>
+                                  <pdfaProperty:category>external</pdfaProperty:category>
+                                  <pdfaProperty:description>The name of the embedded XML document</pdfaProperty:description>
+                                </rdf:li>
+                                <rdf:li rdf:parseType="Resource">
+                                  <pdfaProperty:name>DocumentType</pdfaProperty:name>
+                                  <pdfaProperty:valueType>Text</pdfaProperty:valueType>
+                                  <pdfaProperty:category>external</pdfaProperty:category>
+                                  <pdfaProperty:description>The type of the hybrid document in capital letters, e.g. INVOICE or ORDER</pdfaProperty:description>
+                                </rdf:li>
+                                <rdf:li rdf:parseType="Resource">
+                                  <pdfaProperty:name>Version</pdfaProperty:name>
+                                  <pdfaProperty:valueType>Text</pdfaProperty:valueType>
+                                  <pdfaProperty:category>external</pdfaProperty:category>
+                                  <pdfaProperty:description>The actual version of the standard applying to the embedded XML document</pdfaProperty:description>
+                                </rdf:li>
+                                <rdf:li rdf:parseType="Resource">
+                                  <pdfaProperty:name>ConformanceLevel</pdfaProperty:name>
+                                  <pdfaProperty:valueType>Text</pdfaProperty:valueType>
+                                  <pdfaProperty:category>external</pdfaProperty:category>
+                                  <pdfaProperty:description>The conformance level of the embedded XML document</pdfaProperty:description>
+                                </rdf:li>
+                              </rdf:Seq>
+                            </pdfaSchema:property>
+                          </rdf:li>
+
+                """);
+        }
+
+        if (extended)
+        {
+            builder.Append("""
                         </rdf:Bag>
                       </pdfaExtension:schemas>
                     </rdf:Description>

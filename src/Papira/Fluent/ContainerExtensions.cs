@@ -68,6 +68,15 @@ public static class ContainerExtensions
         return container;
     }
 
+    /// <summary>Lets the padding below be cut off at the foot of a page, as a margin is.</summary>
+    internal static IContainer CutAtBreaks(this IContainer container)
+    {
+        if (container is PaddingElement padding)
+            padding.Truncates = true;
+
+        return container;
+    }
+
     // ---- Decoration ------------------------------------------------------------------------------
 
     public static IContainer Background(this IContainer container, Color color) =>
@@ -156,6 +165,44 @@ public static class ContainerExtensions
     /// <summary>Turns the content a quarter turn counter-clockwise, swapping its width and height.</summary>
     public static IContainer RotateLeft(this IContainer container) => container.Assign(new QuarterTurnElement(false));
 
+    /// <summary>
+    /// Moves the content by <paramref name="x"/> points to the right and <paramref name="y"/> points down
+    /// without changing the room it takes, as a CSS <c>translate()</c> does: what is around it stays put.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Either distance is not a finite number.</exception>
+    public static IContainer Translate(this IContainer container, float x, float y)
+    {
+        if (!float.IsFinite(x))
+            throw new ArgumentOutOfRangeException(nameof(x), x, "A translation is a finite distance.");
+
+        if (!float.IsFinite(y))
+            throw new ArgumentOutOfRangeException(nameof(y), y, "A translation is a finite distance.");
+
+        return container.Assign(new TransformElement(_ => Matrix.Translation(x, y)));
+    }
+
+    /// <summary>
+    /// Slants the content about the centre of its area: <paramref name="xDegrees"/> leans its vertical
+    /// edges, <paramref name="yDegrees"/> tilts its horizontal ones, as a CSS <c>skew()</c> does. The layout
+    /// size does not change.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Either angle is not strictly between -90 and 90 degrees: a slant of a right angle lays the content flat
+    /// along a line, infinitely long.
+    /// </exception>
+    public static IContainer Skew(this IContainer container, float xDegrees, float yDegrees)
+    {
+        if (!(Math.Abs(xDegrees) < 90))
+            throw new ArgumentOutOfRangeException(nameof(xDegrees), xDegrees, "A skew angle is strictly between -90 and 90 degrees.");
+
+        if (!(Math.Abs(yDegrees) < 90))
+            throw new ArgumentOutOfRangeException(nameof(yDegrees), yDegrees, "A skew angle is strictly between -90 and 90 degrees.");
+
+        return container.Assign(new TransformElement(size => Matrix.Multiply(
+            Matrix.Multiply(Matrix.Translation(-size.Width / 2, -size.Height / 2), Matrix.Skewing(xDegrees, yDegrees)),
+            Matrix.Translation(size.Width / 2, size.Height / 2))));
+    }
+
     /// <summary>Scales the content; its layout size scales with it.</summary>
     public static IContainer Scale(this IContainer container, float factor) => container.Scale(factor, factor);
 
@@ -199,18 +246,83 @@ public static class ContainerExtensions
     /// <paramref name="angleDegrees"/> 0 goes left to right, 90 top to bottom.
     /// </summary>
     public static IContainer BackgroundLinearGradient(this IContainer container, float angleDegrees, params Color[] colors) =>
-        container.Assign(new GradientElement(false, angleDegrees, Stops(colors)));
+        container.Assign(new GradientElement(Linear(angleDegrees, Stops(colors))));
+
+    /// <summary>
+    /// Fills the area with a linear gradient through colors placed where the stops say, from 0 at the start
+    /// of the gradient to 1 at its end; two stops at the same offset change the color sharply there.
+    /// <paramref name="angleDegrees"/> 0 goes left to right, 90 top to bottom. The line of the gradient
+    /// runs through the middle of the area and is just long enough to reach its corners, as in CSS.
+    /// </summary>
+    public static IContainer BackgroundLinearGradient(this IContainer container, float angleDegrees, params GradientStop[] stops) =>
+        container.Assign(new GradientElement(Linear(angleDegrees, Stops(stops))));
 
     /// <summary>Fills the area with a radial gradient from its centre outwards.</summary>
     public static IContainer BackgroundRadialGradient(this IContainer container, params Color[] colors) =>
-        container.Assign(new GradientElement(true, 0, Stops(colors)));
+        container.Assign(new GradientElement(Radial(Stops(colors))));
 
-    private static Color[] Stops(Color[] colors)
+    /// <summary>
+    /// Fills the area with a radial gradient from its centre, at offset 0, out to its corners, at offset 1,
+    /// through colors placed where the stops say.
+    /// </summary>
+    public static IContainer BackgroundRadialGradient(this IContainer container, params GradientStop[] stops) =>
+        container.Assign(new GradientElement(Radial(Stops(stops))));
+
+    // The fluent angle starts at the right and turns clockwise; a CSS angle starts at the top.
+    private static Gradient Linear(float angleDegrees, GradientColorStop[] stops) =>
+        new() { Kind = GradientKind.Linear, Angle = angleDegrees + 90, Stops = stops };
+
+    private static Gradient Radial(GradientColorStop[] stops) =>
+        new() { Kind = GradientKind.Radial, Circle = true, Extent = RadialExtent.FarthestCorner, Stops = stops };
+
+    private static GradientColorStop[] Stops(Color[] colors)
     {
         ArgumentNullException.ThrowIfNull(colors);
         if (colors.Length < 2)
             throw new ArgumentException("A gradient needs at least two colors.", nameof(colors));
-        return [.. colors];
+
+        return [.. colors.Select(color => new GradientColorStop(color, 1, null))];
+    }
+
+    private static GradientColorStop[] Stops(GradientStop[] stops)
+    {
+        ArgumentNullException.ThrowIfNull(stops);
+        if (stops.Length < 2)
+            throw new ArgumentException("A gradient needs at least two stops.", nameof(stops));
+
+        foreach (var stop in stops)
+        {
+            if (!float.IsFinite(stop.Offset) || !float.IsFinite(stop.Opacity))
+                throw new ArgumentException("The offset and the opacity of a gradient stop must be finite numbers.", nameof(stops));
+        }
+
+        return [.. stops.Select(stop => new GradientColorStop(stop.Color, Math.Clamp(stop.Opacity, 0, 1), new CssLength(0, stop.Offset * 100)))];
+    }
+
+    /// <summary>
+    /// Draws a picture behind the content. By default it covers the whole area, centred and cut off where
+    /// it hangs over; <paramref name="configure"/> can size, place and repeat it instead. The picture is
+    /// in the file once however often it is repeated. Rounded by a <see cref="CornerRadius"/> around it.
+    /// </summary>
+    public static IContainer BackgroundImage(this IContainer container, Image image, Action<BackgroundImageDescriptor>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        return container.Background(new ImageSource(image), configure);
+    }
+
+    /// <summary>Draws a vector drawing behind the content; see <see cref="BackgroundImage(IContainer, Image, Action{BackgroundImageDescriptor}?)"/>.</summary>
+    public static IContainer BackgroundImage(this IContainer container, SvgImage drawing, Action<BackgroundImageDescriptor>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(drawing);
+        return container.Background(new SvgSource(drawing), configure);
+    }
+
+    private static BoxDecorationElement Background(this IContainer container, BackgroundSource source, Action<BackgroundImageDescriptor>? configure)
+    {
+        var descriptor = new BackgroundImageDescriptor();
+        configure?.Invoke(descriptor);
+        var layer = descriptor.Build(source);
+        return container.Assign(new BoxDecorationElement(new BoxPaint { Layers = [layer] }));
     }
 
     /// <summary>
@@ -325,6 +437,19 @@ public static class ContainerExtensions
     public static void Column(this IContainer container, Action<ColumnDescriptor> content)
     {
         var descriptor = new ColumnDescriptor();
+        content(descriptor);
+        container.Assign(descriptor.Element);
+    }
+
+    /// <summary>
+    /// Content laid out in columns side by side — <c>container.MultiColumn(columns =&gt; columns.Columns(2).Content().Text(…))</c>.
+    /// The content fills one column after the other and goes on to the next page after the last; where it
+    /// ends, the columns are balanced. See <see cref="MultiColumnDescriptor"/>.
+    /// </summary>
+    public static void MultiColumn(this IContainer container, Action<MultiColumnDescriptor> content)
+    {
+        var descriptor = new MultiColumnDescriptor();
+        descriptor.Element.Count = 2;
         content(descriptor);
         container.Assign(descriptor.Element);
     }

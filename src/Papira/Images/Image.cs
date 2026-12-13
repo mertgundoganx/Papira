@@ -9,7 +9,42 @@ namespace Papira;
 /// </summary>
 public sealed class Image
 {
+    /// <summary>The most <see cref="MaxDecodedPixels"/> may be: what keeps every buffer of a decoder below 2 GB.</summary>
+    internal const long PixelLimit = 1L << 27;
+
+    private static long _maxDecodedPixels = 64_000_000;
+
     private readonly Lazy<EncodedImage> _encoded;
+
+    /// <summary>
+    /// The largest picture, in pixels, that Papira decodes: a PNG with transparency or interlacing, or a
+    /// WebP. Decoding takes some five to nine bytes a pixel while it lasts, so a picture whose header
+    /// states more is turned away with <see cref="InvalidDataException"/> as it is created, before any of
+    /// it is decoded — in markup it is left out. JPEG pictures, and PNG pictures without transparency or
+    /// interlacing, are embedded as they are and are not held to this.
+    /// <para>
+    /// Default: 64 000 000 (8000 × 8000), some 350 to 600 MB at the peak of decoding the largest picture.
+    /// Lower it for a service that draws pictures it did not make; raise it, up to 134 217 728, for large
+    /// pictures you trust. It applies to the whole process, and to pictures created after it is set.
+    /// </para>
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not positive or more than 134 217 728.</exception>
+    public static long MaxDecodedPixels
+    {
+        get => Interlocked.Read(ref _maxDecodedPixels);
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, PixelLimit);
+            Interlocked.Exchange(ref _maxDecodedPixels, value);
+        }
+    }
+
+    /// <summary>
+    /// About how many bytes decoding the picture holds at its peak; nothing for one embedded as it is.
+    /// Pictures decoded side by side are held to a budget by it.
+    /// </summary>
+    internal long DecodeCost { get; }
 
     private Image(int width, int height, EncodedImage encoded)
     {
@@ -31,12 +66,14 @@ public sealed class Image
             {
                 var png = PngDecoder.ReadInfo(data);
                 (Width, Height) = (png.Width, png.Height);
+                DecodeCost = PngDecoder.NeedsDecoding(png) ? (long)png.Width * png.Height * (png.Channels * Math.Max(1, png.BitDepth / 8) + png.Channels + 1) : 0;
                 _encoded = new Lazy<EncodedImage>(() => Guard(() => PngDecoder.Encode(png, CompressionLevel.Optimal)));
             }
             else if (WebpDecoder.IsWebp(data))
             {
                 var webp = WebpDecoder.ReadInfo(data);
                 (Width, Height) = (webp.Width, webp.Height);
+                DecodeCost = (long)webp.Width * webp.Height * 6;
                 _encoded = new Lazy<EncodedImage>(() => Guard(() => WebpDecoder.Encode(webp, CompressionLevel.Optimal)));
             }
             else

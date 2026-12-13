@@ -14,7 +14,20 @@ internal sealed class PaddingElement : ContainerElement
     /// </summary>
     public bool AtTheEnds;
 
+    /// <summary>
+    /// True where the padding below stands for a margin, which is cut off at the foot of a page or a column
+    /// rather than moving what it follows on to the next.
+    /// </summary>
+    public bool Truncates;
+
     private bool _started;
+
+    /// <summary>
+    /// True where the padding is the border and padding of a box of markup, which CSS gives room around
+    /// nothing as well: an empty box with a border is a rule across the page. Padding from the fluent API
+    /// around nothing takes no room.
+    /// </summary>
+    public bool KeepsRoom { get; init; }
 
     /// <summary>
     /// How much is padded away at the top and at the bottom of the space given on this page, and how the
@@ -30,10 +43,11 @@ internal sealed class PaddingElement : ContainerElement
     {
         var width = Math.Max(0, available.Width - Left - Right);
         if (!AtTheEnds)
-            return ((Top, Bottom), Child.Measure(new Size(width, Math.Max(0, available.Height - Top - Bottom)), context));
+            return ((Top, Bottom), MeasureChild(new Size(width, Math.Max(0, available.Height - Top - Bottom)), Top, context));
 
-        var top = _started ? 0 : Top;
-        var plan = Child.Measure(new Size(width, Math.Max(0, available.Height - top)), context);
+        // A margin at the top of a column the content ran on into is cut off there.
+        var top = _started || (Truncates && context.AfterBreak) ? 0 : Top;
+        var plan = MeasureChild(new Size(width, Math.Max(0, available.Height - top)), top, context);
 
         // The padding below the content is only drawn once the content itself has ended.
         if (plan.Kind != SpacePlanKind.Full || Bottom <= 0)
@@ -42,7 +56,35 @@ internal sealed class PaddingElement : ContainerElement
         if (plan.Height + Bottom <= available.Height - top + Size.Epsilon)
             return ((top, Bottom), plan);
 
-        return ((top, Bottom), Child.Measure(new Size(width, Math.Max(0, available.Height - top - Bottom)), context));
+        // A margin that does not fit above the foot of the page is cut off there, as a browser cuts the
+        // margins that meet a break; the content above it stays on the page.
+        if (Truncates)
+            return ((top, Math.Max(0, available.Height - top - plan.Height)), plan);
+
+        return ((top, Bottom), MeasureChild(new Size(width, Math.Max(0, available.Height - top - Bottom)), top, context));
+    }
+
+    private SpacePlan MeasureChild(Size size, float top, LayoutContext context)
+    {
+        // What stands below a margin or a padding no longer stands at the top of the column.
+        if (context.AfterBreak && top > 0)
+        {
+            context.AfterBreak = false;
+            try
+            {
+                return MeasureChild(size, top, context);
+            }
+            finally
+            {
+                context.AfterBreak = true;
+            }
+        }
+
+        if (context.Floats is null)
+            return Child.Measure(size, context);
+
+        using var offset = context.Offset(Left, top);
+        return Child.Measure(size, context);
     }
 
     private (float Top, float Bottom) Edges(Size available, LayoutContext context) => Fit(available, context).Edges;
@@ -50,11 +92,24 @@ internal sealed class PaddingElement : ContainerElement
     private Size Inner(Size available, (float Top, float Bottom) edges) =>
         new(Math.Max(0, available.Width - Left - Right), Math.Max(0, available.Height - edges.Top - edges.Bottom));
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         // Padding wider than the space leaves nothing for the content, which overflows rather than
         // moving to a page where it would not fit either.
         var (edges, plan) = Fit(available, context);
+
+        // Padding around nothing takes no room, so it never asks for a page of its own. Were it to, a
+        // column that measured it as nothing would stop at it when drawing, and lose what follows.
+        if (plan.IsEmpty)
+        {
+            if (!KeepsRoom || _started || edges.Top + edges.Bottom + Left + Right <= 0)
+                return plan;
+
+            return edges.Top + edges.Bottom > available.Height + Size.Epsilon
+                ? SpacePlan.Wrap
+                : SpacePlan.Full(Math.Min(available.Width, Left + Right), edges.Top + edges.Bottom);
+        }
+
         if (edges.Top + edges.Bottom > available.Height + Size.Epsilon)
             return SpacePlan.Wrap;
 
@@ -63,10 +118,21 @@ internal sealed class PaddingElement : ContainerElement
             : plan;
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var edges = Edges(available, context);
-        DrawChildAt(Left, edges.Top, Inner(available, edges), context);
+        var afterBreak = context.AfterBreak;
+        context.AfterBreak = afterBreak && edges.Top <= 0;
+        try
+        {
+            using (context.Offset(Left, edges.Top))
+                DrawChildAt(Left, edges.Top, Inner(available, edges), context);
+        }
+        finally
+        {
+            context.AfterBreak = afterBreak;
+        }
+
         _started = true;
     }
 
@@ -74,6 +140,12 @@ internal sealed class PaddingElement : ContainerElement
     {
         var edges = Edges(available, context);
         return Child.FirstBaseline(Inner(available, edges), context) + edges.Top;
+    }
+
+    internal override float? LastBaseline(Size available, LayoutContext context)
+    {
+        var edges = Edges(available, context);
+        return Child.LastBaseline(Inner(available, edges), context) + edges.Top;
     }
 
     internal override void Reset()
@@ -85,7 +157,7 @@ internal sealed class PaddingElement : ContainerElement
 
 internal sealed class BackgroundElement(Color color) : ContainerElement
 {
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (context.DrawEmptyDecorations || Child.Measure(available, context).HasContent)
             context.Canvas.FillRoundedRectangle(0, 0, available.Width, available.Height, context.CornerRadius, color);
@@ -99,7 +171,7 @@ internal sealed class BackgroundElement(Color color) : ContainerElement
 /// </summary>
 internal sealed class ShadowElement(BoxShadow[] shadows, float radius) : ContainerElement
 {
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (context.DrawEmptyDecorations || Child.Measure(available, context).HasContent)
         {
@@ -117,7 +189,7 @@ internal sealed class BorderElement : ContainerElement
     public float Left, Top, Right, Bottom;
     public Color Color = Colors.Black;
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var hasContent = context.DrawEmptyDecorations || Child.Measure(available, context).HasContent;
         Child.Draw(available, context);
@@ -153,6 +225,23 @@ internal sealed class ConstrainedElement : ContainerElement
     private bool _drawn;
 
     /// <summary>
+    /// Whether a percentage of the height is a share of the height of the box the element stands in, as
+    /// CSS has it, rather than of the space left on the page. Where that box was given no height that is
+    /// known, such a percentage means nothing, and the box is as tall as what it holds.
+    /// </summary>
+    public bool OfContaining;
+
+    /// <summary>The border and padding above and below what the box holds, which a box given a height leaves its content less of.</summary>
+    public float Inset;
+
+    /// <summary>
+    /// The width of the box over its height, which makes a box with no height of its own as tall as its
+    /// width gives it, or taller where what it holds needs more; and the padding and border across and
+    /// down that the ratio leaves out, where it is the ratio of the content alone.
+    /// </summary>
+    public (float Ratio, float Across, float Down)? Aspect;
+
+    /// <summary>
     /// Whether a box taller than the page has left carries on over the next one. A box of markup does,
     /// as it does in a browser; one built with the fluent API moves to the next page as a whole, which
     /// is what someone who asks for a box of a given height means by it.
@@ -163,13 +252,48 @@ internal sealed class ConstrainedElement : ContainerElement
     private float _used;
 
     /// <summary>
+    /// How much of the stated height was still to come when the box was last drawn, this page included,
+    /// and whether it ran on past the page. A box painted inside this one learns from these where its
+    /// bottom edge lies, which what it holds cannot tell it.
+    /// </summary>
+    internal float Wanted { get; private set; }
+
+    internal bool Continues { get; private set; }
+
+    /// <summary>
+    /// How much of the page is left below the box where the box, rather than the page, ends what it holds:
+    /// what does not fit inside a box of markup overflows it into that room, as it does in a browser. It is
+    /// the room the box was last measured against the page with, kept until the box is drawn, since a box is
+    /// drawn in no more room than it was measured to take.
+    /// </summary>
+    internal float Room { get; private set; }
+
+    /// <summary>
     /// The smallest and largest size the element may take, in points. A size it asks for is held inside
     /// the largest and then inside the smallest, which is the order CSS resolves the three in.
     /// </summary>
     private Limits Resolve(Size available, LayoutContext context)
     {
         var viewport = context.Viewport;
-        return new Limits(Axis(Width, MinWidth, MaxWidth, available.Width), Axis(Height, MinHeight, MaxHeight, available.Height));
+        if (!OfContaining)
+            return new Limits(Axis(Width, MinWidth, MaxWidth, available.Width), Axis(Height, MinHeight, MaxHeight, available.Height));
+
+        var containing = context.ContainingHeight;
+        var horizontal = Axis(Width, MinWidth, MaxWidth, available.Width);
+        var vertical = Axis(Known(Height), Known(MinHeight), Known(MaxHeight), containing ?? 0);
+
+        // A ratio gives the height a box was not given, from the width it takes: the width it was given,
+        // or all the room there is, within its limits.
+        if (Aspect is { Ratio: > 0 } aspect && vertical.Min < vertical.Max)
+        {
+            var width = Math.Clamp(available.Width, horizontal.Min, Math.Max(horizontal.Min, horizontal.Max));
+            var height = Math.Max(0, width - aspect.Across) / aspect.Ratio + aspect.Down;
+            vertical = (Math.Min(Math.Max(vertical.Min, height), vertical.Max), vertical.Max);
+        }
+
+        return new Limits(horizontal, vertical);
+
+        CssLength? Known(CssLength? length) => length is { Percent: not 0 } && containing == null ? null : length;
 
         (float Min, float Max) Axis(CssLength? preferred, CssLength? smallest, CssLength? largest, float basis)
         {
@@ -197,7 +321,7 @@ internal sealed class ConstrainedElement : ContainerElement
         Math.Min(available.Width, limits.Horizontal.Max),
         Math.Min(available.Height, Math.Max(0, limits.Vertical.Max - _used)));
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var limits = Resolve(available, context);
         var wanted = Math.Max(0, limits.Vertical.Min - _used);
@@ -217,7 +341,16 @@ internal sealed class ConstrainedElement : ContainerElement
             return SpacePlan.Empty;
 
         var inner = Inner(available, limits);
+        var box = Enter(limits, context);
+        // What draws the box measures it again in just the room it takes, which says nothing of the page
+        // below it: the room found when the box was measured against the page stands until it is drawn.
+        var room = available.Height - Math.Max(remaining, wanted);
+        if (!Splits || continues)
+            Room = 0;
+        else if (room > Size.Epsilon)
+            Room = room;
         var plan = Child.Measure(inner, context);
+        Leave(box, context);
         if (plan.IsWrap && !continues)
             return plan;
 
@@ -243,15 +376,18 @@ internal sealed class ConstrainedElement : ContainerElement
         return plan with { Width = width, Height = Math.Max(plan.Height, wanted) };
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var limits = Resolve(available, context);
         var wanted = Math.Max(0, limits.Vertical.Min - _used);
         var inner = Inner(available, limits);
+        var box = Enter(limits, context);
 
         // A box without content (e.g. Height(20).Background(...)), or the rest of one that carries on over
         // a page, still shows its decorations.
         var isSizedBox = (wanted > 0 || !_drawn) && limits.Sized && Child.Measure(inner, context).IsEmpty;
+        Wanted = wanted;
+        Continues = Splits && wanted > available.Height + Size.Epsilon;
         _drawn = true;
         _used += Math.Min(wanted, available.Height);
 
@@ -259,18 +395,65 @@ internal sealed class ConstrainedElement : ContainerElement
         context.DrawEmptyDecorations |= isSizedBox;
         Child.Draw(inner, context);
         context.DrawEmptyDecorations = previous;
+        Leave(box, context);
+        Room = 0;
     }
+
+    /// <summary>
+    /// Tells what is inside that this box was given a height, so that a chart in it fills that height
+    /// instead of taking its own, and a percentage of a height in it is a share of its own. Returns what
+    /// was in force before, to restore afterwards.
+    /// </summary>
+    private (Element? Box, float? Containing) Enter(in Limits limits, LayoutContext context)
+    {
+        var previous = (context.HeightBox, context.ContainingHeight);
+        if (limits.Vertical.Min > 0 && limits.Vertical.Min == limits.Vertical.Max)
+            context.HeightBox = this;
+
+        if (Height != null && limits.Vertical.Min == limits.Vertical.Max && float.IsFinite(limits.Vertical.Min))
+            context.ContainingHeight = Math.Max(0, limits.Vertical.Min - Inset);
+
+        return previous;
+    }
+
+    private static void Leave((Element? Box, float? Containing) previous, LayoutContext context) =>
+        (context.HeightBox, context.ContainingHeight) = previous;
 
     internal override float? FirstBaseline(Size available, LayoutContext context)
     {
         var limits = Resolve(available, context);
-        return Child.FirstBaseline(Inner(available, limits), context);
+        var box = Enter(limits, context);
+        try
+        {
+            return Child.FirstBaseline(Inner(available, limits), context);
+        }
+        finally
+        {
+            Leave(box, context);
+        }
+    }
+
+    internal override float? LastBaseline(Size available, LayoutContext context)
+    {
+        var limits = Resolve(available, context);
+        var box = Enter(limits, context);
+        try
+        {
+            return Child.LastBaseline(Inner(available, limits), context);
+        }
+        finally
+        {
+            Leave(box, context);
+        }
     }
 
     internal override void Reset()
     {
         _drawn = false;
         _used = 0;
+        Wanted = 0;
+        Continues = false;
+        Room = 0;
         base.Reset();
     }
 }
@@ -284,7 +467,43 @@ internal sealed class AlignmentElement : ContainerElement
     public HorizontalAlignment? Horizontal;
     public VerticalAlignment? Vertical;
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
+    {
+        var plan = Child.Measure(available, context);
+
+        // Among floats, what the box holds is measured where it is drawn: moved across, its lines may
+        // meet other floats.
+        if (context.Floats is null || !plan.HasContent || Horizontal is null or HorizontalAlignment.Left)
+            return plan;
+
+        using var offset = context.Offset(Offset(available.Width, plan.Width), 0);
+        return Child.Measure(available, context);
+    }
+
+    private float Offset(float available, float width) => Math.Max(0, Horizontal switch
+    {
+        HorizontalAlignment.Center => (available - width) / 2,
+        HorizontalAlignment.Right => available - width,
+        _ => 0,
+    });
+
+    internal override void DrawCore(Size available, LayoutContext context)
+    {
+        if (context.Floats is not null && Horizontal is HorizontalAlignment.Center or HorizontalAlignment.Right)
+        {
+            var first = Child.Measure(available, context);
+            if (first.HasContent)
+            {
+                using var shifted = context.Offset(Offset(available.Width, first.Width), 0);
+                DrawAligned(available, context);
+                return;
+            }
+        }
+
+        DrawAligned(available, context);
+    }
+
+    private void DrawAligned(Size available, LayoutContext context)
     {
         var plan = Child.Measure(available, context);
         if (!plan.HasContent)
@@ -311,6 +530,16 @@ internal sealed class AlignmentElement : ContainerElement
 
         var width = Horizontal.HasValue ? plan.Width : available.Width;
         var height = Vertical.HasValue ? plan.Height : available.Height;
+
+        // A box that is a share of the width works that share out again from the room it is drawn in, so it
+        // is given all the room it was measured in, where it takes the same share and no more.
+        if (Horizontal.HasValue && Child is ConstrainedElement { Width.Percent: not 0 } or ConstrainedElement { MaxWidth.Percent: not 0 } or
+            ConstrainedElement { MinWidth.Percent: not 0 })
+        {
+            width = available.Width;
+        }
+
+        using var offset = context.Offset(0, Math.Max(0, y));
         DrawChildAt(Math.Max(0, x), Math.Max(0, y), new Size(width, height), context);
     }
 }
@@ -320,7 +549,7 @@ internal sealed class ExtendElement : ContainerElement
 {
     public bool Horizontal, Vertical;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var plan = Child.Measure(available, context);
         if (plan.IsWrap)
@@ -331,13 +560,66 @@ internal sealed class ExtendElement : ContainerElement
     }
 }
 
+/// <summary>
+/// What a box of markup given a height holds, which overflows the box where it does not fit inside it: the
+/// box keeps its height, and what it holds is drawn on below it in the room the page has left, as a browser
+/// draws it — over whatever comes next, unless the box hides its overflow.
+/// </summary>
+internal sealed class OverflowElement(ConstrainedElement box) : ContainerElement
+{
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
+    {
+        var plan = Child.Measure(available, context);
+        if (Overflowing(plan, available, context) is not { } more)
+            return plan;
+
+        var overflow = Child.Measure(more, context);
+        return SpacePlan.Full(overflow.HasContent ? Math.Min(overflow.Width, available.Width) : 0, available.Height);
+    }
+
+    internal override void DrawCore(Size available, LayoutContext context)
+    {
+        var plan = Child.Measure(available, context);
+        Child.Draw(Overflowing(plan, available, context) ?? available, context);
+    }
+
+    /// <summary>The room what the box holds is given past its foot, where it does not fit inside it and would fit there; else null.</summary>
+    private Size? Overflowing(SpacePlan plan, Size available, LayoutContext context)
+    {
+        if (plan.Kind is not (SpacePlanKind.Wrap or SpacePlanKind.Partial) || box.Room <= Size.Epsilon)
+            return null;
+
+        var more = new Size(available.Width, available.Height + box.Room);
+        return Child.Measure(more, context).IsWrap ? null : more;
+    }
+}
+
 /// <summary>Moves the whole child to the next page instead of splitting it.</summary>
 internal sealed class ShowEntireElement : ContainerElement
 {
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    /// <summary>
+    /// True where keeping the child whole is only a wish, as CSS's <c>break-inside: avoid</c> is: a child
+    /// taller than an empty page is split after all, where <see cref="ContainerExtensions.ShowEntire"/> gives up.
+    /// </summary>
+    public bool Avoid { get; init; }
+
+    /// <summary>
+    /// True where a break to a new page was asked for inside the child: a break that is asked for wins over
+    /// one that is only to be avoided, as it does in CSS, and the child is laid out as it comes.
+    /// </summary>
+    public bool Forced { get; set; }
+
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
+        var mark = context.Floats?.Mark() ?? 0;
         var plan = Child.Measure(available, context);
-        return plan.Kind == SpacePlanKind.Partial ? SpacePlan.Wrap : plan;
+        if (plan.Kind != SpacePlanKind.Partial || (Avoid && (Forced || context.RelaxKeepTogether)))
+            return plan;
+
+        // The floats written inside go to the next page with the rest: left behind, they would be all this
+        // page shows of the child, on every page from here on.
+        context.Floats?.Undo(mark);
+        return SpacePlan.Wrap;
     }
 }
 
@@ -350,8 +632,9 @@ internal sealed class EnsureSpaceElement(float minHeight) : ContainerElement
 {
     private bool _started;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
+        var mark = context.Floats?.Mark() ?? 0;
         var plan = Child.Measure(available, context);
         if (_started || !plan.HasContent || context.RelaxKeepTogether)
             return plan;
@@ -359,12 +642,15 @@ internal sealed class EnsureSpaceElement(float minHeight) : ContainerElement
         // Never require more than a page can offer.
         var required = Math.Min(minHeight, context.BodyHeight);
         if (available.Height < required - Size.Epsilon || (plan.Kind == SpacePlanKind.Partial && plan.Height < required))
+        {
+            context.Floats?.Undo(mark);
             return SpacePlan.Wrap;
+        }
 
         return plan;
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         _started = true;
         Child.Draw(available, context);
@@ -395,7 +681,7 @@ internal sealed class DefaultTextStyleElement(TextStyle style) : ContainerElemen
         return parent;
     }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var parent = Apply(context);
         try
@@ -408,7 +694,7 @@ internal sealed class DefaultTextStyleElement(TextStyle style) : ContainerElemen
         }
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var parent = Apply(context);
         try
@@ -429,7 +715,7 @@ internal sealed class DefaultTextStyleElement(TextStyle style) : ContainerElemen
 /// </summary>
 internal sealed class DecorationElement : ContainerElement
 {
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var previous = context.Artifact;
         context.Artifact = true;
@@ -443,7 +729,7 @@ internal sealed class DecorationElement : ContainerElement
         }
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var previous = context.Artifact;
         context.Artifact = true;
@@ -462,10 +748,10 @@ internal sealed class PageBreakElement : Element
 {
     private bool _done;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) =>
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) =>
         _done ? SpacePlan.Empty : SpacePlan.Partial(0, 0);
 
-    internal override void Draw(Size available, LayoutContext context) => _done = true;
+    internal override void DrawCore(Size available, LayoutContext context) => _done = true;
 
     internal override void Reset() => _done = false;
 }
@@ -475,7 +761,7 @@ internal sealed class LineElement(bool vertical, float thickness) : Element
     public Color Color = Colors.Black;
     private bool _drawn;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         if (_drawn)
             return SpacePlan.Empty;
@@ -486,7 +772,7 @@ internal sealed class LineElement(bool vertical, float thickness) : Element
         return thickness > available.Height + Size.Epsilon ? SpacePlan.Wrap : SpacePlan.Full(0, thickness);
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (_drawn)
             return;
@@ -515,7 +801,7 @@ internal sealed class ImageElement(Image image) : FittedElement
 /// </summary>
 internal sealed class TaggedElement(string role) : ContainerElement
 {
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         using var tag = context.Tag(role, content: false);
         Child.Draw(available, context);

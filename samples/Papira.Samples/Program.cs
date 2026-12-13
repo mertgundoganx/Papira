@@ -29,6 +29,13 @@ if (mode is "all" or "archive")
     Console.WriteLine($"Archivable invoice written: {path}");
 }
 
+if (mode is "all" or "einvoice")
+{
+    var path = Path.Combine(outputDir, "einvoice.pdf");
+    ElectronicInvoiceDocument.Create().GeneratePdf(path);
+    Console.WriteLine($"Factur-X invoice written: {path}");
+}
+
 if (mode is "all" or "accessible")
 {
     var path = Path.Combine(outputDir, "accessible.pdf");
@@ -48,6 +55,20 @@ if (mode is "all" or "html")
     var path = Path.Combine(outputDir, "html.pdf");
     HtmlDocument.Create().GeneratePdf(path);
     Console.WriteLine($"HTML report written: {path}");
+}
+
+if (mode is "all" or "pages")
+{
+    var path = Path.Combine(outputDir, "annual-review.pdf");
+    AnnualReviewDocument.Create().GeneratePdf(path);
+    Console.WriteLine($"HTML document written: {path}");
+}
+
+if (mode is "all" or "charts")
+{
+    var path = Path.Combine(outputDir, "charts.pdf");
+    ChartsDocument.Create().GeneratePdf(path);
+    Console.WriteLine($"Charts written: {path}");
 }
 
 if (mode is "all" or "bench")

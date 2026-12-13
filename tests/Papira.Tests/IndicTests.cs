@@ -160,6 +160,25 @@ public class IndicTests
         Assert.Equal("नमस्ते दुनिया", Text(pdf));
     }
 
+    [Theory]
+    [InlineData("வணக்கம் தமிழ்")]
+    [InlineData("கொண்டு பெண்கள் நீ")]
+    public void Turning_kerning_off_keeps_the_distances_a_script_needs(string text)
+    {
+        // font-kerning: none drops the kerning of pairs and nothing more. Tamil places its letters through
+        // the font's "dist" feature, which has to stay or the text is drawn crowded.
+        var font = Font(Tamil);
+        var codepoints = text.EnumerateRunes().Select(rune => rune.Value).ToArray();
+        var kerned = new ShapingBuffer();
+        var unkerned = new ShapingBuffer();
+        TextShaper.Shape(font, codepoints, TextShaper.ScriptOf(codepoints[0]), false, kerned);
+        TextShaper.Shape(font, codepoints, TextShaper.ScriptOf(codepoints[0]), false, unkerned, kerning: false);
+
+        Assert.Equal(
+            kerned.Glyphs.ToArray().Select(g => (g.Glyph, g.XAdvance, g.XOffset, g.YOffset)),
+            unkerned.Glyphs.ToArray().Select(g => (g.Glyph, g.XAdvance, g.XOffset, g.YOffset)));
+    }
+
     [Fact]
     public void Tamil_text_extracts_as_it_was_written()
     {

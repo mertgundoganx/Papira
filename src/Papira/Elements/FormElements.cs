@@ -73,7 +73,7 @@ internal sealed class FormFieldElement(FormField formField) : Element
 
     public FormField Field => formField;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var (width, height) = Box(available, context);
         return height > available.Height + Size.Epsilon || width > available.Width + Size.Epsilon
@@ -81,7 +81,7 @@ internal sealed class FormFieldElement(FormField formField) : Element
             : SpacePlan.Full(width, height);
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (context.Artifact)
             throw new InvalidOperationException(
@@ -96,14 +96,13 @@ internal sealed class FormFieldElement(FormField formField) : Element
         context.Structure?.AddAnnotation();
 
         var canvas = context.Canvas;
-        var (left, top) = canvas.ToPdf(0, 0);
-        var (right, bottom) = canvas.ToPdf(width, height);
+        var (left, bottom, right, top) = canvas.BoundsOnPage(0, 0, width, height);
 
         formField.PageIndex = context.PageNumber - 1;
-        formField.Left = Math.Min(left, right);
-        formField.Right = Math.Max(left, right);
-        formField.Bottom = Math.Min(top, bottom);
-        formField.Top = Math.Max(top, bottom);
+        formField.Left = left;
+        formField.Right = right;
+        formField.Bottom = bottom;
+        formField.Top = top;
         formField.Style = style;
         formField.Structure = context.CurrentStructure;
 

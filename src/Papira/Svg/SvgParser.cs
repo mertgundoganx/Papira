@@ -186,14 +186,21 @@ internal sealed class SvgParser
         if (viewBox.Length >= 4 && viewBox[2] > 0 && viewBox[3] > 0)
             (x, y, width, height) = (viewBox[0], viewBox[1], viewBox[2], viewBox[3]);
 
-        // The intrinsic size: the width and height attributes, else the viewBox, else the CSS default.
-        var intrinsicWidth = SvgValues.Length(root.Attribute("width"), width, width);
-        var intrinsicHeight = SvgValues.Length(root.Attribute("height"), height, height);
+        // The intrinsic size: the width and height attributes, else the viewBox, else the CSS default. A
+        // size given as a share of the room around the drawing is no size of its own, and where only one
+        // is given, the other follows the shape of the viewBox, as a browser sizes it.
+        var intrinsicWidth = Intrinsic(root.Attribute("width"));
+        var intrinsicHeight = Intrinsic(root.Attribute("height"));
+        var shaped = width > 0 && height > 0;
         if (intrinsicWidth <= 0)
-            intrinsicWidth = width > 0 ? width : 300;
+            intrinsicWidth = shaped && intrinsicHeight > 0 ? intrinsicHeight * width / height : width > 0 ? width : 300;
 
         if (intrinsicHeight <= 0)
-            intrinsicHeight = height > 0 ? height : 150;
+            intrinsicHeight = shaped ? intrinsicWidth * height / width : 150;
+
+        // A size too large to be a number at all is no size.
+        if (!float.IsFinite(intrinsicWidth) || !float.IsFinite(intrinsicHeight))
+            (intrinsicWidth, intrinsicHeight) = (300, 150);
 
         if (width <= 0 || height <= 0)
             (x, y, width, height) = (0, 0, intrinsicWidth, intrinsicHeight);
@@ -225,8 +232,12 @@ internal sealed class SvgParser
             ViewBoxWidth = width,
             ViewBoxHeight = height,
             PreserveAspectRatio = root.Attribute("preserveAspectRatio")?.Contains("none", StringComparison.OrdinalIgnoreCase) != true,
+            AspectAlignment = root.Attribute("preserveAspectRatio"),
             ShapeCount = _nodes,
         };
+
+        static float Intrinsic(string? text) =>
+            text == null || text.Contains('%', StringComparison.Ordinal) ? 0 : SvgValues.Length(text, 0);
     }
 
     /// <summary>True once the limits are reached, after which nothing more is drawn.</summary>
@@ -417,9 +428,17 @@ internal sealed class SvgParser
     }
 
     /// <summary>Maps a viewBox onto a viewport, honouring preserveAspectRatio.</summary>
-    private static Matrix ViewBoxMatrix(float x, float y, float width, float height, float viewportWidth, float viewportHeight, SvgXmlElement element)
+    private static Matrix ViewBoxMatrix(float x, float y, float width, float height, float viewportWidth, float viewportHeight, SvgXmlElement element) =>
+        ViewBoxMatrix(x, y, width, height, viewportWidth, viewportHeight, element.Attribute("preserveAspectRatio"));
+
+    /// <summary>
+    /// Maps a viewBox onto a viewport as a <c>preserveAspectRatio</c> says: scaled alike both ways to fit
+    /// inside it (<c>meet</c>) or to cover it (<c>slice</c>), and placed at its start, middle or end each way;
+    /// or stretched to fill it where it says <c>none</c>.
+    /// </summary>
+    public static Matrix ViewBoxMatrix(float x, float y, float width, float height, float viewportWidth, float viewportHeight, string? alignment)
     {
-        var alignment = element.Attribute("preserveAspectRatio") ?? "";
+        alignment ??= "";
         var scaleX = viewportWidth / width;
         var scaleY = viewportHeight / height;
 
@@ -581,7 +600,7 @@ internal sealed class SvgParser
 
         // Presentation attributes are the weakest; style sheets override them and the style attribute wins.
         var declarations = new Dictionary<string, string>(StringComparer.Ordinal);
-        _styles.Apply(new StyleTarget(element.Name.ToLowerInvariant(), element.Attribute("id"), Classes(element)), declarations);
+        _styles.Apply(new StyleTarget(element.Name.ToLowerInvariant(), element.Attribute("id"), Classes(element), Attributes: element.Attributes), declarations);
         if (!string.IsNullOrWhiteSpace(inline))
         {
             foreach (var declaration in StyleSheet.ParseDeclarations(inline))
@@ -648,6 +667,11 @@ internal sealed class SvgParser
         if (Value(element, declarations, "visibility") is { } visibility)
             style = style with { Hidden = visibility.Trim() is "hidden" or "collapse" };
 
+        // The font is inherited like the paint: a group can say what size and face the text inside it is
+        // written in. Text and its spans read their own as they are laid out.
+        if (element.Name is not ("text" or "tspan" or "textPath"))
+            style = style with { Text = ReadTextProperties(element, declarations, style.Text ?? TextProperties.Initial) };
+
         return style;
     }
 
@@ -705,7 +729,7 @@ internal sealed class SvgParser
     {
         var runs = new List<SvgTextRun>();
         var pending = default(TextPosition);
-        CollectRuns(element, style, declarations, TextProperties.Initial, runs, ref pending, depth, references);
+        CollectRuns(element, style, declarations, style.Text ?? TextProperties.Initial, runs, ref pending, depth, references);
         if (runs.Count == 0)
             return;
 
@@ -729,7 +753,7 @@ internal sealed class SvgParser
     }
 
     /// <summary>What a piece of text inherits: the font it is written in and where it is anchored.</summary>
-    private readonly record struct TextProperties(string? Family, float FontSize, FontWeight Weight, bool Italic, float LetterSpacing, SvgTextAnchor Anchor)
+    internal readonly record struct TextProperties(string? Family, float FontSize, FontWeight Weight, bool Italic, float LetterSpacing, SvgTextAnchor Anchor)
     {
         public static TextProperties Initial => new(null, 16, FontWeight.Normal, false, 0, SvgTextAnchor.Start);
     }

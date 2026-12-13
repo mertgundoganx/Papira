@@ -132,13 +132,26 @@ public class ImageHardeningTests
     [Fact]
     public void A_png_that_claims_more_than_deflate_can_hold_is_turned_away_quickly()
     {
-        // 11585 x 11585 at sixteen bits a channel is a gigabyte of samples, from a dozen bytes of data.
+        // 11585 x 11585 at sixteen bits a channel is a gigabyte of samples, from a dozen bytes of data. The
+        // size is refused by default before anything is read; allowed as large a picture as may be, the
+        // decoder still has to turn it away.
         var data = Png(11585, 11585, bitDepth: 16, colorType: 6, idat: [0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
-        var info = PngDecoder.ReadInfo(data);
-        var before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<InvalidDataException>(() => PngDecoder.ReadInfo(data));
 
-        Assert.Throws<InvalidDataException>(() => PngDecoder.Encode(info, CompressionLevel.Fastest));
-        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, AllocationBudget);
+        var limit = Image.MaxDecodedPixels;
+        Image.MaxDecodedPixels = Image.PixelLimit;
+        try
+        {
+            var info = PngDecoder.ReadInfo(data);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+
+            Assert.Throws<InvalidDataException>(() => PngDecoder.Encode(info, CompressionLevel.Fastest));
+            Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, AllocationBudget);
+        }
+        finally
+        {
+            Image.MaxDecodedPixels = limit;
+        }
     }
 
     [Fact]

@@ -254,10 +254,11 @@ public class MarkupHardeningTests
             Quickly(() => Assert.Contains("bir", Grid(template), StringComparison.Ordinal));
         }
 
-        // Six hundred and forty thousand columns asked for are cut to a thousand. They are far too narrow
-        // for a letter, so the page cannot be laid out, but that is an error the caller can catch.
+        // Six hundred and forty thousand columns asked for are cut to a thousand. A share of what is left
+        // is never narrower than what its items need, as in a browser, so the words still fit and the grid
+        // hangs over the edge of the page instead.
         var wide = "repeat(64, " + string.Join(" ", Enumerable.Repeat("1fr", 10_000)) + ")";
-        Quickly(() => Assert.Throws<DocumentLayoutException>(() => Grid(wide)));
+        Quickly(() => Assert.Contains("bir", Grid(wide), StringComparison.Ordinal));
 
         static string Grid(string template) =>
             Html($"<div style=\"display: grid; grid-template-columns: {template}\"><div>bir</div><div>iki</div></div>")

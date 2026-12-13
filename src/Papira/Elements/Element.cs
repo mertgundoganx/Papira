@@ -10,9 +10,33 @@ namespace Papira.Elements;
 /// </summary>
 internal abstract class Element
 {
-    internal abstract SpacePlan Measure(Size available, LayoutContext context);
+    /// <summary>
+    /// How much of the element fits in <paramref name="available"/>. A layout goes as deep as its content
+    /// nests, and each element of it goes deeper still; once the stack of the thread runs low, the rest is
+    /// measured on a stack of its own rather than overflowing this one, which would end the process.
+    /// </summary>
+    internal SpacePlan Measure(Size available, LayoutContext context) =>
+        FreshStack.Needed ? MeasureOnFreshStack(available, context) : MeasureCore(available, context);
 
-    internal abstract void Draw(Size available, LayoutContext context);
+    /// <summary>Draws what fits in <paramref name="available"/>, on a stack of its own where this one runs low, as <see cref="Measure"/> does.</summary>
+    internal void Draw(Size available, LayoutContext context)
+    {
+        if (FreshStack.Needed)
+            DrawOnFreshStack(available, context);
+        else
+            DrawCore(available, context);
+    }
+
+    // Apart from the calls above, so that what the work takes along is only gathered up where it is needed.
+    private SpacePlan MeasureOnFreshStack(Size available, LayoutContext context) => FreshStack.Run(() => MeasureCore(available, context));
+
+    private void DrawOnFreshStack(Size available, LayoutContext context) => FreshStack.Run(() => DrawCore(available, context));
+
+    /// <summary>What <see cref="Measure"/> finds, with the stack known to have room.</summary>
+    internal abstract SpacePlan MeasureCore(Size available, LayoutContext context);
+
+    /// <summary>What <see cref="Draw"/> does, with the stack known to have room.</summary>
+    internal abstract void DrawCore(Size available, LayoutContext context);
 
     /// <summary>Restores the initial state so the element can be laid out again (repeated headers, second pass).</summary>
     internal virtual void Reset()
@@ -24,15 +48,21 @@ internal abstract class Element
     /// has no text to line up on. This is what <c>align-items: baseline</c> lines items up on.
     /// </summary>
     internal virtual float? FirstBaseline(Size available, LayoutContext context) => null;
+
+    /// <summary>
+    /// How far below the top of the element the baseline of its last line of text sits, or null when it has
+    /// no text. An inline-block lines up on this; where an element has no rule of its own, it is the first.
+    /// </summary>
+    internal virtual float? LastBaseline(Size available, LayoutContext context) => FirstBaseline(available, context);
 }
 
 internal sealed class EmptyElement : Element
 {
     public static readonly EmptyElement Instance = new();
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) => SpacePlan.Empty;
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) => SpacePlan.Empty;
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
     }
 }
@@ -53,13 +83,25 @@ internal abstract class ContainerElement : Element, IContainer
         }
     }
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) => Child.Measure(available, context);
+    /// <summary>
+    /// Puts <paramref name="wrapper"/> between this element and the child it already has. What a block
+    /// asks of the page break after it may only be known once the block after it has been read.
+    /// </summary>
+    internal void Wrap(ContainerElement wrapper)
+    {
+        wrapper.Child = _child;
+        _child = wrapper;
+    }
 
-    internal override void Draw(Size available, LayoutContext context) => Child.Draw(available, context);
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) => Child.Measure(available, context);
+
+    internal override void DrawCore(Size available, LayoutContext context) => Child.Draw(available, context);
 
     internal override void Reset() => Child.Reset();
 
     internal override float? FirstBaseline(Size available, LayoutContext context) => Child.FirstBaseline(available, context);
+
+    internal override float? LastBaseline(Size available, LayoutContext context) => Child.LastBaseline(available, context);
 
     /// <summary>Draws the child translated by the given offset.</summary>
     protected void DrawChildAt(float x, float y, Size size, LayoutContext context)

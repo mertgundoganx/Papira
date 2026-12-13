@@ -392,8 +392,9 @@ public class HtmlTests
         var pdf = Html("<table><tr><td width=\"300\">geniş</td><td>dar</td></tr></table>");
         var runs = pdf.TextRuns().ToDictionary(run => run.Text);
 
-        // 300 pixels are 225 points, measured from the left margin, plus the padding of the cell.
-        Assert.Equal(40 + 225 + 2, runs["dar"].X, 3);
+        // As Chrome prints it: the margin of the page, two pixels of spacing, the first cell (300 pixels of
+        // content and a pixel of padding either side), the spacing again and the padding of the second cell.
+        Assert.Equal(40 + 1.5 + 226.5 + 1.5 + 0.75, runs["dar"].X, 2);
     }
 
     [Fact]

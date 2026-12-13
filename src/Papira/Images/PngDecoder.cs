@@ -13,8 +13,6 @@ internal static class PngDecoder
 {
     private static ReadOnlySpan<byte> Signature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
-    /// <summary>Largest accepted image (pixels). Protects against huge allocations from crafted headers.</summary>
-    internal const long MaxPixels = 1L << 27;
 
     internal sealed class PngInfo
     {
@@ -94,8 +92,11 @@ internal static class PngDecoder
         if (info.Width <= 0 || info.Height <= 0)
             throw new InvalidDataException("Invalid PNG: missing IHDR or zero size.");
 
-        if ((long)info.Width * info.Height > MaxPixels)
-            throw new InvalidDataException($"PNG is too large ({info.Width} x {info.Height} pixels).");
+        // A picture embedded as it is costs no more than its file, whatever size it states; one that has
+        // to be decoded costs memory in proportion to its size, and is held to the limit set for that.
+        var limit = NeedsDecoding(info) ? Image.MaxDecodedPixels : Image.PixelLimit;
+        if ((long)info.Width * info.Height > limit)
+            throw new InvalidDataException($"PNG is too large ({info.Width} x {info.Height} pixels; at most {limit} are decoded, see Image.MaxDecodedPixels).");
 
         var validDepth = info.ColorType switch
         {
@@ -119,16 +120,17 @@ internal static class PngDecoder
             throw new InvalidDataException("Invalid PNG: no image data.");
     }
 
+    /// <summary>
+    /// Whether the picture has to be decoded: transparency becomes a mask of its own, and interlaced rows
+    /// have to be put in order. Anything else is embedded as it is.
+    /// </summary>
+    public static bool NeedsDecoding(PngInfo info) =>
+        info.ColorType is 4 or 6 || (info.ColorType == 3 && info.Transparency != null) || info.Interlaced;
+
     public static EncodedImage Encode(PngInfo info, CompressionLevel level)
     {
-        var hasAlphaChannel = info.ColorType is 4 or 6;
-        var paletteAlpha = info.ColorType == 3 && info.Transparency != null;
         var colorKey = info.ColorType is 0 or 2 && info.Transparency != null;
-
-        if (!hasAlphaChannel && !paletteAlpha && !info.Interlaced)
-            return Passthrough(info, colorKey);
-
-        return Decode(info, level);
+        return NeedsDecoding(info) ? Decode(info, level) : Passthrough(info, colorKey);
     }
 
     private static EncodedImage Passthrough(PngInfo info, bool colorKey)

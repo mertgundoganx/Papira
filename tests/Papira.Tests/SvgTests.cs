@@ -706,4 +706,20 @@ public class SvgTests
             System.Text.RegularExpressions.Regex.Matches(pdf.PageContents()[0], "<([0-9A-F]+)> Tj")
                 .Sum(match => match.Groups[1].Value.Length / 4);
     }
+
+    [Fact]
+    public void Text_takes_the_font_its_group_gives_it()
+    {
+        // Font properties inherit like paint does: drawings exported from tools set them once on a group.
+        const string Drawing = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="200" height="60">
+              <g font-size="30" font-weight="bold" font-style="italic"><text x="0" y="40">Hi</text><text x="100" y="40" font-size="2em">Yo</text></g>
+            </svg>
+            """;
+
+        var content = Inspect(Generate(c => c.Svg(SvgImage.FromString(Drawing)))).PageContents()[0];
+        Assert.Contains(" 30 Tf", content, StringComparison.Ordinal);
+        Assert.Contains(" 60 Tf", content, StringComparison.Ordinal);
+        Assert.DoesNotContain(" 16 Tf", content, StringComparison.Ordinal);
+    }
 }

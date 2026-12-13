@@ -41,9 +41,12 @@ internal static class HtmlParser
         ["tr"] = ["td", "th", "tr"],
         ["td"] = ["td", "th"],
         ["th"] = ["td", "th"],
-        ["thead"] = ["td", "th", "tr"],
-        ["tbody"] = ["td", "th", "tr", "thead"],
+        ["thead"] = ["td", "th", "tr", "tbody", "tfoot"],
+        ["tbody"] = ["td", "th", "tr", "thead", "tbody", "tfoot"],
         ["tfoot"] = ["td", "th", "tr", "tbody", "thead"],
+
+        // A caption written after the rows is the table's caption all the same: it ends the rows before it.
+        ["caption"] = ["td", "th", "tr", "tbody", "thead", "tfoot"],
         ["option"] = ["option"],
     };
 
@@ -65,7 +68,11 @@ internal static class HtmlParser
             {
                 var next = html.IndexOf('<', i);
                 var end = next < 0 ? html.Length : next;
-                AddText(open[^1], html[i..end], ref nodes);
+                if (open[^1].Tag is "table" or "thead" or "tbody" or "tfoot" or "tr" && !html.AsSpan(i, end - i).IsWhiteSpace())
+                    FosterText(open, html[i..end], ref nodes);
+                else
+                    AddText(open[^1], html[i..end], ref nodes);
+
                 i = end;
                 continue;
             }
@@ -108,6 +115,16 @@ internal static class HtmlParser
                 throw new InvalidDataException($"The HTML has more than {MaxNodes} elements.");
 
             ImplicitClose(open, tag);
+
+            // A row written straight into a table sits in a row group the browser makes up for it, and style
+            // sheets see that group: a rule for tbody colours such rows, and "table > tr" finds none of them.
+            if (tag == "tr" && open[^1].Tag == "table" && open.Count < MaxDepth && ++nodes <= MaxNodes)
+            {
+                var group = HtmlNode.Element("tbody");
+                open[^1].Add(group);
+                open.Add(group);
+            }
+
             open[^1].Add(element);
 
             // A drawing is its own language, and a case-sensitive one: it is kept as it was written and
@@ -187,6 +204,28 @@ internal static class HtmlParser
             throw new InvalidDataException($"The HTML has more than {MaxNodes} elements.");
 
         parent.Add(HtmlNode.TextNode(Decode(text)));
+    }
+
+    /// <summary>
+    /// Puts text written inside a table but outside its cells before the table, where a browser puts it:
+    /// a table holds only rows, and the text is not lost but shown above them.
+    /// </summary>
+    private static void FosterText(List<HtmlNode> open, string text, ref int nodes)
+    {
+        var table = open.FindLastIndex(node => node.Tag == "table");
+        if (table < 1)
+        {
+            AddText(open[^1], text, ref nodes);
+            return;
+        }
+
+        if (++nodes > MaxNodes)
+            throw new InvalidDataException($"The HTML has more than {MaxNodes} elements.");
+
+        var parent = open[table - 1];
+        var node = HtmlNode.TextNode(Decode(text));
+        node.Parent = parent;
+        parent.Children.Insert(parent.Children.LastIndexOf(open[table]), node);
     }
 
     private static bool Skip(string html, ref int i, string opening, string closing)

@@ -178,8 +178,8 @@ internal static class SvgValues
             return TryHex(text.AsSpan(1), out color, out alpha);
 
         var lower = text.ToLowerInvariant();
-        if (lower.StartsWith("rgb", StringComparison.Ordinal) || lower.StartsWith("hsl", StringComparison.Ordinal))
-            return TryFunction(lower, out color, out alpha);
+        if (lower.Contains('(', StringComparison.Ordinal))
+            return CssColorFunctions.TryParse(lower, out color, out alpha);
 
         if (lower == "transparent")
         {
@@ -232,61 +232,6 @@ internal static class SvgValues
             >= 'A' and <= 'F' => c - 'A' + 10,
             _ => -1,
         };
-    }
-
-    private static bool TryFunction(string text, out Color color, out float alpha)
-    {
-        color = default;
-        alpha = 1;
-        var open = text.IndexOf('(');
-        if (open < 0)
-            return false;
-
-        // The percent signs only mark the unit; the scanner reads the numbers between them.
-        var percent = text.Contains('%');
-        var scanner = new SvgScanner(text[(open + 1)..].Replace('%', ' '));
-        if (!scanner.TryReadNumber(out var first) || !scanner.TryReadNumber(out var second) || !scanner.TryReadNumber(out var third))
-            return false;
-
-        if (scanner.TryReadNumber(out var fourth))
-            alpha = Math.Clamp(fourth > 1 && text.Contains('%') ? fourth / 100 : fourth, 0, 1);
-
-        if (text.StartsWith("hsl", StringComparison.Ordinal))
-        {
-            color = FromHsl(first, second / 100, third / 100);
-            return true;
-        }
-
-        var scale = percent ? 255 / 100f : 1;
-        color = new Color(Channel(first * scale), Channel(second * scale), Channel(third * scale));
-        return true;
-
-        static byte Channel(float value) => (byte)Math.Clamp(MathF.Round(value), 0, 255);
-    }
-
-    private static Color FromHsl(float hue, float saturation, float lightness)
-    {
-        hue = (hue % 360 + 360) % 360 / 60;
-        saturation = Math.Clamp(saturation, 0, 1);
-        lightness = Math.Clamp(lightness, 0, 1);
-
-        var chroma = (1 - MathF.Abs(2 * lightness - 1)) * saturation;
-        var second = chroma * (1 - MathF.Abs(hue % 2 - 1));
-        var (r, g, b) = (int)hue switch
-        {
-            0 => (chroma, second, 0f),
-            1 => (second, chroma, 0f),
-            2 => (0f, chroma, second),
-            3 => (0f, second, chroma),
-            4 => (second, 0f, chroma),
-            _ => (chroma, 0f, second),
-        };
-
-        var match = lightness - chroma / 2;
-        return new Color(
-            (byte)MathF.Round((r + match) * 255),
-            (byte)MathF.Round((g + match) * 255),
-            (byte)MathF.Round((b + match) * 255));
     }
 
     /// <summary>A transform list: matrix, translate, scale, rotate, skewX and skewY, applied left to right.</summary>

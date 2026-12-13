@@ -36,11 +36,16 @@ public sealed record DocumentAttachment
     /// <summary>File contents; copied when the attachment is created.</summary>
     public byte[] Data { get; }
 
+    /// <summary>A description readers show beside the name of the file.</summary>
     public string? Description { get; init; }
 
     /// <summary>Media type of the file, e.g. <c>text/xml</c>. Required by PDF/A-3.</summary>
     public string MediaType { get; init; } = "application/octet-stream";
 
+    /// <summary>
+    /// How the file relates to the document, which PDF/A-3 requires every attachment to say. Default:
+    /// <see cref="AttachmentRelationship.Unspecified"/>.
+    /// </summary>
     public AttachmentRelationship Relationship { get; init; } = AttachmentRelationship.Unspecified;
 
     /// <summary>Modification date stored with the file; defaults to the document's creation date.</summary>

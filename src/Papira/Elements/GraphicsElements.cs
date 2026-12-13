@@ -6,7 +6,7 @@ namespace Papira.Elements;
 /// <summary>Rotates its content around the centre of the space it was given; the layout size does not change.</summary>
 internal sealed class RotateElement(float degrees) : ContainerElement
 {
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var canvas = context.Canvas;
         canvas.PushTransform();
@@ -23,13 +23,13 @@ internal sealed class QuarterTurnElement(bool clockwise) : ContainerElement
 {
     private static Size Swap(Size size) => new(size.Height, size.Width);
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var plan = Child.Measure(Swap(available), context);
         return plan.HasContent ? plan with { Width = plan.Height, Height = plan.Width } : plan;
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var inner = Swap(available);
         var canvas = context.Canvas;
@@ -55,7 +55,7 @@ internal sealed class ScaleElement(float scaleX, float scaleY) : ContainerElemen
 {
     private Size Inner(Size available) => new(available.Width / scaleX, available.Height / scaleY);
 
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         if (scaleX <= 0 || scaleY <= 0)
             return SpacePlan.Empty;
@@ -64,7 +64,7 @@ internal sealed class ScaleElement(float scaleX, float scaleY) : ContainerElemen
         return plan.HasContent ? plan with { Width = plan.Width * scaleX, Height = plan.Height * scaleY } : plan;
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (scaleX <= 0 || scaleY <= 0)
             return;
@@ -80,7 +80,7 @@ internal sealed class ScaleElement(float scaleX, float scaleY) : ContainerElemen
 /// <summary>Draws its content with the given opacity (0 = invisible, 1 = opaque).</summary>
 internal sealed class OpacityElement(float opacity) : ContainerElement
 {
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (opacity >= 1)
         {
@@ -103,7 +103,7 @@ internal sealed class OpacityElement(float opacity) : ContainerElement
 /// </summary>
 internal sealed class CornerRadiusElement(float radius) : ContainerElement
 {
-    internal override SpacePlan Measure(Size available, LayoutContext context)
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context)
     {
         var previous = context.CornerRadius;
         context.CornerRadius = radius;
@@ -117,7 +117,7 @@ internal sealed class CornerRadiusElement(float radius) : ContainerElement
         }
     }
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         var previous = context.CornerRadius;
         context.CornerRadius = radius;
@@ -134,41 +134,15 @@ internal sealed class CornerRadiusElement(float radius) : ContainerElement
     }
 }
 
-internal sealed class GradientElement(bool radial, float angleDegrees, Color[] colors) : ContainerElement
+/// <summary>Fills the area with a gradient, behind its content.</summary>
+internal sealed class GradientElement(Gradient gradient) : ContainerElement
 {
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (context.DrawEmptyDecorations || Child.Measure(available, context).HasContent)
-        {
-            var shading = Build(available, context.CornerRadius);
-            context.Canvas.FillRectangleWithShading(0, 0, available.Width, available.Height, shading);
-        }
+            gradient.Draw(context.Canvas, 0, 0, available.Width, available.Height);
 
         Child.Draw(available, context);
-    }
-
-    private Shading Build(Size available, float cornerRadius)
-    {
-        var stops = new ColorStop[colors.Length];
-        for (var i = 0; i < colors.Length; i++)
-            stops[i] = new ColorStop(colors.Length == 1 ? 0 : (float)i / (colors.Length - 1), colors[i]);
-
-        if (radial)
-        {
-            var radius = MathF.Sqrt(available.Width * available.Width + available.Height * available.Height) / 2;
-            var (cx, cy) = (available.Width / 2, available.Height / 2);
-            return new Shading(true, cx, cy, 0, cx, cy, radius, stops);
-        }
-
-        // The gradient axis crosses the box through its centre at the given angle (0° = left to right).
-        var radians = angleDegrees * MathF.PI / 180;
-        float dx = MathF.Cos(radians), dy = MathF.Sin(radians);
-        var half = (MathF.Abs(dx) * available.Width + MathF.Abs(dy) * available.Height) / 2;
-        var centerX = available.Width / 2;
-        var centerY = available.Height / 2;
-
-        _ = cornerRadius;
-        return new Shading(false, centerX - dx * half, centerY - dy * half, 0, centerX + dx * half, centerY + dy * half, 0, stops);
     }
 }
 
@@ -177,10 +151,10 @@ internal sealed class DrawingElement(Action<IDrawingCanvas, float, float> draw) 
 {
     private bool _drawn;
 
-    internal override SpacePlan Measure(Size available, LayoutContext context) =>
+    internal override SpacePlan MeasureCore(Size available, LayoutContext context) =>
         _drawn ? SpacePlan.Empty : SpacePlan.Full(available.Width, available.Height);
 
-    internal override void Draw(Size available, LayoutContext context)
+    internal override void DrawCore(Size available, LayoutContext context)
     {
         if (_drawn)
             return;

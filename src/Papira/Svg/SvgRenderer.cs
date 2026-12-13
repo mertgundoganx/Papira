@@ -19,20 +19,24 @@ internal sealed class SvgRenderer(Canvas canvas)
         if (width <= 0 || height <= 0 || document.ViewBoxWidth <= 0 || document.ViewBoxHeight <= 0)
             return;
 
-        var scaleX = width / document.ViewBoxWidth;
-        var scaleY = height / document.ViewBoxHeight;
-        if (document.PreserveAspectRatio)
-            scaleX = scaleY = MathF.Min(scaleX, scaleY);
+        // The element is mostly sized from the shape of the drawing, and then the viewBox fills it; where it
+        // was given another shape, preserveAspectRatio places the viewBox in it.
+        var matrix = SvgParser.ViewBoxMatrix(
+            document.ViewBoxX, document.ViewBoxY, document.ViewBoxWidth, document.ViewBoxHeight, width, height, document.AspectAlignment);
 
-        // The element is sized from the aspect ratio, so the drawing is centred only when it was overridden.
-        var offsetX = (width - document.ViewBoxWidth * scaleX) / 2;
-        var offsetY = (height - document.ViewBoxHeight * scaleY) / 2;
+        // A viewBox that covers its viewport is cut off at the edges of it, as the root of a drawing in a
+        // page hides what overflows it.
+        if (!document.Slice)
+        {
+            Draw(document.Root, matrix);
+            return;
+        }
 
-        var matrix = Matrix.Multiply(
-            Matrix.Multiply(Matrix.Translation(-document.ViewBoxX, -document.ViewBoxY), Matrix.Scaling(scaleX, scaleY)),
-            Matrix.Translation(offsetX, offsetY));
-
+        canvas.BeginGroup();
+        canvas.RectanglePath(0, 0, width, height, default);
+        canvas.ClipPath(evenOdd: false);
         Draw(document.Root, matrix);
+        canvas.EndGroup();
     }
 
     /// <summary>Draws a tree with a transform of its own, which a glyph from a font needs.</summary>

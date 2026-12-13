@@ -13,7 +13,7 @@
 
   <PropertyGroup Label="Package">
     <PackageId>Papira</PackageId>
-    <Version>1.5.0</Version>
+    <Version>1.6.0</Version>
     <Authors>Mert Gundogan</Authors>
     <Copyright>Copyright (c) 2026 Mert Gundogan</Copyright>
     <Description>Fast, free, dependency-free PDF generation for .NET — from C# or from the HTML templates you already have. Fluent layout with automatic pagination and tables; HTML and CSS templates with flexbox, grid and style sheets, laid out within a point of what a browser prints; PDF/A archiving and PDF/UA accessible output; fillable forms; digital signatures; AES-256 encryption; QR codes and barcodes; SVG; images; right-to-left, Indic and colour-emoji text. No browser, no native libraries, no third-party packages. Trimming and Native AOT compatible. MIT licensed, commercial use included.</Description>
@@ -40,7 +40,9 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\Fonts\*.ttf" LogicalName="Papira.Fonts.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Resources\Fonts\PapiraSymbols.woff2" LogicalName="Papira.Symbols.PapiraSymbols.woff2" />
     <None Include="Resources\Fonts\OFL.txt" Pack="true" PackagePath="licenses\Lato-OFL.txt" />
+    <None Include="Resources\Fonts\Noto-OFL.txt" Pack="true" PackagePath="licenses\Noto-OFL.txt" />
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
     <None Include="..\..\assets\icon.png" Pack="true" PackagePath="\" />
     <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />

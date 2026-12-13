@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Annual Review 2026</title>
+  <meta name="author" content="Papira Analytics">
+  <meta name="description" content="A whole document printed from HTML: page rules, margin boxes and a running header">
+  <meta name="keywords" content="annual review, paged media, @page">
+  <style>
+    /* The pages: A4 with room for a header and a footer in the margins. */
+    @page {
+      size: A4;
+      margin: 24mm 18mm 22mm;
+
+      @top-left { content: element(masthead); vertical-align: bottom; padding-bottom: 6pt; }
+      @top-right { content: string(chapter); vertical-align: bottom; padding-bottom: 6pt;
+                   font-size: 9pt; color: #5b6472; }
+      @bottom-left { content: "Papira Analytics \2014  Annual Review 2026"; font-size: 8pt; color: #8a93a0; }
+      @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8pt; color: #5b6472; }
+    }
+
+    /* The cover is a page of its own, with nothing in its margins and a colour of its own. */
+    @page cover {
+      margin: 0;
+      background: #1a3a6b;
+      @top-left { content: none; }
+      @top-right { content: none; }
+      @bottom-left { content: none; }
+      @bottom-right { content: none; }
+    }
+
+    /* The appendix is printed across the page. */
+    @page wide { size: A4 landscape; }
+
+    html { font-family: Lato, sans-serif; font-size: 10.5pt; color: #23272f; }
+    body { margin: 0; }
+
+    .cover { page: cover; color: #ffffff; padding: 90mm 22mm 0; }
+    .cover h1 { font-size: 34pt; margin: 0 0 6pt; }
+    .cover p { font-size: 13pt; color: #c9d6ea; margin: 0; }
+
+    /* The masthead runs into the top left margin of every page after the cover. */
+    .masthead { position: running(masthead); font-size: 9pt; color: #1a3a6b; font-weight: bold; }
+    .masthead img { width: 14pt; height: 14pt; vertical-align: middle; margin-right: 4pt; }
+
+    h2 { font-size: 16pt; color: #1a3a6b; margin: 0 0 8pt; break-before: page;
+         string-set: chapter content(); break-after: avoid; }
+    h3 { font-size: 11.5pt; color: #1a3a6b; margin: 14pt 0 4pt; break-after: avoid; }
+    p { margin: 0 0 7pt; line-height: 1.45; text-align: justify; }
+
+    .figures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8pt; margin: 10pt 0 14pt; }
+    .figure { background: #f4f6fa; border-radius: 5pt; padding: 8pt; break-inside: avoid; }
+    .figure .label { font-size: 7.5pt; color: #6b7480; text-transform: uppercase; }
+    .figure .value { font-size: 17pt; font-weight: bold; color: #1a3a6b; }
+
+    table { width: 100%; border-collapse: collapse; margin: 8pt 0 12pt; font-size: 9.5pt; }
+    thead th { background: #1a3a6b; color: #ffffff; padding: 5pt 6pt; text-align: left; }
+    tbody td { border-bottom: 0.5pt solid #d7dce5; padding: 4pt 6pt; }
+    td.num, th.num { text-align: right; }
+
+    .appendix { page: wide; }
+    .note { font-size: 8.5pt; color: #6b7480; }
+  </style>
+</head>
+<body>
+  <section class="cover">
+    <h1>Annual Review 2026</h1>
+    <p>Papira Analytics &middot; printed from one HTML file</p>
+  </section>
+
+  <div class="masthead"><img src="logo.svg" alt="">Papira Analytics</div>
+
+  <h2>Summary</h2>
+  <p>This document is one HTML file with a print style sheet. Its <code>@page</code> rules set the paper, the
+    margins and what stands in them: the masthead running in from the flow at the top left, the title of the
+    current chapter at the top right, and the page number with the number of pages at the bottom right. The
+    cover is a named page of its own, and the appendix is printed across the page.</p>
+
+  <div class="figures">
+    <div class="figure"><div class="label">Revenue</div><div class="value">€ 18.4 M</div></div>
+    <div class="figure"><div class="label">Customers</div><div class="value">2,316</div></div>
+    <div class="figure"><div class="label">Retention</div><div class="value">94 %</div></div>
+  </div>
+
+  <h3>The year in brief</h3>
+  <p>Revenue grew in every quarter, led by the subscription business, which now brings in more than half of
+    the total. Retention held at ninety-four per cent while the number of customers rose by a fifth. Costs
+    rose more slowly than revenue, so the operating margin widened for the third year in a row.</p>
+  <p>The second half of the year was spent on the reporting platform: the reports customers receive each
+    month are now printed from the same templates as the pages they read on the web, which halved the time
+    it takes to add a new one.</p>
+
+  <h2>Results by region</h2>
+  <p>Every region grew. The table lists each market with its revenue for the year and the change on the
+    year before; it runs over as many pages as it needs, and its heading is repeated on each.</p>
+  <table>
+    <thead><tr><th>Market</th><th class="num">Revenue (k€)</th><th class="num">Change</th></tr></thead>
+    <tbody>
+      <tr><td>Austria</td><td class="num">612</td><td class="num">+8.1 %</td></tr>
+      <tr><td>Belgium</td><td class="num">744</td><td class="num">+6.4 %</td></tr>
+      <tr><td>Czechia</td><td class="num">391</td><td class="num">+12.0 %</td></tr>
+      <tr><td>Denmark</td><td class="num">508</td><td class="num">+5.2 %</td></tr>
+      <tr><td>Estonia</td><td class="num">143</td><td class="num">+15.7 %</td></tr>
+      <tr><td>Finland</td><td class="num">466</td><td class="num">+4.9 %</td></tr>
+      <tr><td>France</td><td class="num">2,184</td><td class="num">+7.3 %</td></tr>
+      <tr><td>Germany</td><td class="num">3,402</td><td class="num">+6.8 %</td></tr>
+      <tr><td>Greece</td><td class="num">287</td><td class="num">+9.9 %</td></tr>
+      <tr><td>Hungary</td><td class="num">318</td><td class="num">+11.2 %</td></tr>
+      <tr><td>Ireland</td><td class="num">529</td><td class="num">+10.4 %</td></tr>
+      <tr><td>Italy</td><td class="num">1,671</td><td class="num">+5.6 %</td></tr>
+      <tr><td>Latvia</td><td class="num">121</td><td class="num">+13.3 %</td></tr>
+      <tr><td>Lithuania</td><td class="num">158</td><td class="num">+14.1 %</td></tr>
+      <tr><td>Luxembourg</td><td class="num">203</td><td class="num">+3.8 %</td></tr>
+      <tr><td>Netherlands</td><td class="num">1,206</td><td class="num">+7.9 %</td></tr>
+      <tr><td>Norway</td><td class="num">547</td><td class="num">+6.0 %</td></tr>
+      <tr><td>Poland</td><td class="num">962</td><td class="num">+16.4 %</td></tr>
+      <tr><td>Portugal</td><td class="num">402</td><td class="num">+9.1 %</td></tr>
+      <tr><td>Romania</td><td class="num">336</td><td class="num">+17.8 %</td></tr>
+      <tr><td>Slovakia</td><td class="num">174</td><td class="num">+12.6 %</td></tr>
+      <tr><td>Slovenia</td><td class="num">131</td><td class="num">+8.7 %</td></tr>
+      <tr><td>Spain</td><td class="num">1,348</td><td class="num">+8.4 %</td></tr>
+      <tr><td>Sweden</td><td class="num">811</td><td class="num">+5.5 %</td></tr>
+      <tr><td>Switzerland</td><td class="num">689</td><td class="num">+4.2 %</td></tr>
+      <tr><td>Turkey</td><td class="num">874</td><td class="num">+21.3 %</td></tr>
+      <tr><td>United Kingdom</td><td class="num">2,018</td><td class="num">+6.1 %</td></tr>
+    </tbody>
+  </table>
+  <p class="note">Figures are rounded to the nearest thousand euros.</p>
+
+  <h3>What changed</h3>
+  <p>The markets of central and eastern Europe grew fastest, from a smaller base; the largest markets grew
+    steadily. The share of revenue from outside the five largest markets rose to forty-one per cent.</p>
+  <p>Next year the plan is to open two more offices and to bring the reporting platform to every customer,
+    so that each of them receives the same document on paper and on screen.</p>
+
+  <section class="appendix">
+    <h2>Appendix: method</h2>
+    <p>This page is a named page printed in landscape. Revenue is counted when it is invoiced; the change is
+      measured against the restated figures of the year before, in constant currency. Markets are listed in
+      alphabetical order, and every figure is rounded.</p>
+  </section>
+</body>
+</html>

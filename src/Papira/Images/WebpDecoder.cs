@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 
 namespace Papira.Images;
 
@@ -12,8 +13,6 @@ internal readonly record struct WebpInfo(byte[] Data, int Width, int Height, int
 /// </summary>
 internal static class WebpDecoder
 {
-    private const int MaxPixels = 64_000_000;
-
     public static bool IsWebp(ReadOnlySpan<byte> data) =>
         data.Length > 12 &&
         data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F' &&
@@ -84,8 +83,11 @@ internal static class WebpDecoder
         if (picture == 0)
             throw new InvalidDataException("The WebP file holds no picture.");
 
-        if (width <= 0 || height <= 0 || (long)width * height > MaxPixels)
+        if (width <= 0 || height <= 0)
             throw new InvalidDataException($"The WebP file gives a size Papira will not decode ({width} x {height}).");
+
+        if ((long)width * height > Image.MaxDecodedPixels)
+            throw new InvalidDataException($"The WebP file is too large ({width} x {height} pixels; at most {Image.MaxDecodedPixels} are decoded, see Image.MaxDecodedPixels).");
 
         return new WebpInfo(data, width, height, picture, pictureLength, lossless, alpha, alphaLength);
     }
@@ -107,28 +109,34 @@ internal static class WebpDecoder
 
     public static EncodedImage Encode(WebpInfo info, CompressionLevel level)
     {
-        byte[] rgb;
+        byte[] data;
         byte[]? alpha;
 
         if (info.Lossless)
         {
-            (rgb, alpha) = Split(DecodeLossless(info));
+            // The colour is packed into the memory of the pixels it came from rather than copied out of
+            // them, which spares the largest picture three bytes a pixel.
+            var pixels = DecodeLossless(info);
+            alpha = Split(pixels);
+            data = Pdf.PdfWriter.Deflate(MemoryMarshal.AsBytes(pixels.AsSpan())[..(pixels.Length * 3)], level);
         }
         else
         {
             // The lossy decoder already gives three bytes a pixel, so they are kept as they are: packing them
             // into whole pixels only to take them apart again would hold a large picture in memory three times.
-            rgb = WebpLossy.DecodeRgb(info.Data, info.Picture, info.PictureLength, info.Width, info.Height);
+            var rgb = WebpLossy.DecodeRgb(info.Data, info.Picture, info.PictureLength, info.Width, info.Height);
             alpha = info.AlphaLength > 0 ? DecodeAlpha(info) : null;
             if (alpha != null && !alpha.AsSpan().ContainsAnyExcept((byte)255))
                 alpha = null;
+
+            data = Pdf.PdfWriter.Deflate(rgb, level);
         }
 
         return new EncodedImage
         {
             Width = info.Width,
             Height = info.Height,
-            Data = Pdf.PdfWriter.Deflate(rgb, level),
+            Data = data,
             Filter = "FlateDecode",
             BitsPerComponent = 8,
             ColorSpace = b => b.Ascii("/DeviceRGB"),
@@ -136,19 +144,24 @@ internal static class WebpDecoder
         };
     }
 
-    /// <summary>Takes pixels apart into their colour and, when any of them is not opaque, their transparency.</summary>
-    private static (byte[] Rgb, byte[]? Alpha) Split(uint[] pixels)
+    /// <summary>
+    /// Takes pixels apart into their colour, packed three bytes a pixel at the front of their own memory,
+    /// and, when any of them is not opaque, their transparency. A pixel's colour is written no further on
+    /// than the pixel itself, which has been read by then, so nothing is overwritten before it is read.
+    /// </summary>
+    private static byte[]? Split(uint[] pixels)
     {
-        var rgb = new byte[pixels.Length * 3];
+        var rgb = MemoryMarshal.AsBytes(pixels.AsSpan());
         byte[]? alpha = null;
 
         for (var i = 0; i < pixels.Length; i++)
         {
-            rgb[i * 3] = (byte)(pixels[i] >> 16);
-            rgb[i * 3 + 1] = (byte)(pixels[i] >> 8);
-            rgb[i * 3 + 2] = (byte)pixels[i];
+            var pixel = pixels[i];
+            rgb[i * 3] = (byte)(pixel >> 16);
+            rgb[i * 3 + 1] = (byte)(pixel >> 8);
+            rgb[i * 3 + 2] = (byte)pixel;
 
-            var a = (byte)(pixels[i] >> 24);
+            var a = (byte)(pixel >> 24);
             if (a == 255)
                 continue;
 
@@ -156,7 +169,7 @@ internal static class WebpDecoder
             alpha[i] = a;
         }
 
-        return (rgb, alpha);
+        return alpha;
     }
 
     private static byte[] CreateOpaque(int length)

@@ -34,6 +34,15 @@ internal sealed class Canvas(DocumentResources resources)
     private float _pageWidth;
     private float _pageHeight;
 
+    /// <summary>The streams set aside while a layer of their own is drawn into another, innermost last.</summary>
+    private readonly Stack<Layer> _layers = new();
+
+    /// <summary>
+    /// A stream set aside while drawing goes elsewhere: into a group composed onto the page as one, or
+    /// into nowhere at all for a box that keeps its place but is not seen.
+    /// </summary>
+    private readonly record struct Layer(ByteBuffer Output, bool InArtifact, bool InTagged, float Alpha, string? Blend, bool Grouped);
+
     public DocumentResources Resources => resources;
 
     /// <summary>Transform from the current layout coordinates to PDF page coordinates.</summary>
@@ -41,6 +50,23 @@ internal sealed class Canvas(DocumentResources resources)
 
     /// <summary>Converts a point of the current layout coordinates to PDF page coordinates.</summary>
     public (float X, float Y) ToPdf(float x, float y) => _matrix.Apply(x, y);
+
+    /// <summary>
+    /// The smallest upright rectangle of the page that holds a rectangle of the current layout coordinates.
+    /// A link or a field inside a box that has been turned or slanted covers what the box covers.
+    /// </summary>
+    public (float Left, float Bottom, float Right, float Top) BoundsOnPage(float x, float y, float width, float height)
+    {
+        var (x1, y1) = _matrix.Apply(x, y);
+        var (x2, y2) = _matrix.Apply(x + width, y);
+        var (x3, y3) = _matrix.Apply(x, y + height);
+        var (x4, y4) = _matrix.Apply(x + width, y + height);
+        return (
+            Math.Min(Math.Min(x1, x2), Math.Min(x3, x4)),
+            Math.Min(Math.Min(y1, y2), Math.Min(y3, y4)),
+            Math.Max(Math.Max(x1, x2), Math.Max(x3, x4)),
+            Math.Max(Math.Max(y1, y2), Math.Max(y3, y4)));
+    }
 
     /// <summary>
     /// Whether the document is tagged. Everything drawn then belongs either to a structure element or,
@@ -65,6 +91,7 @@ internal sealed class Canvas(DocumentResources resources)
     {
         _out = output;
         _matrices.Clear();
+        _layers.Clear();
         _pageWidth = pageWidth;
         _pageHeight = pageHeight;
         _shadingMask = false;
@@ -141,6 +168,12 @@ internal sealed class Canvas(DocumentResources resources)
     }
 
     /// <summary>
+    /// Marks what is drawn next as an artifact unless it belongs to a structure element, before a group is
+    /// opened around it: the marked content then holds the whole group rather than ending inside it.
+    /// </summary>
+    public void Mark() => MarkContent();
+
+    /// <summary>
     /// Called before anything is drawn: content that belongs to no structure element is marked as an
     /// artifact, which is what a reader for the blind is told to skip.
     /// </summary>
@@ -199,6 +232,12 @@ internal sealed class Canvas(DocumentResources resources)
 
     public void PushTransform() => _matrices.Push(_matrix);
 
+    /// <summary>The transform layout coordinates measured from the top left corner of the page are drawn with.</summary>
+    public Matrix PageTransform => new(1, 0, 0, -1, 0, _pageHeight);
+
+    /// <summary>Draws from here on with the given transform in place of the current one; pair it with <see cref="PushTransform"/> and <see cref="PopTransform"/>.</summary>
+    public void SetTransform(Matrix transform) => _matrix = transform;
+
     public void PopTransform() => _matrix = _matrices.Pop();
 
     // ---- Graphics state groups -------------------------------------------------------------------
@@ -226,6 +265,86 @@ internal sealed class Canvas(DocumentResources resources)
     {
         EndText();
         _out.Ascii("Q\n");
+        ResetGraphicsState();
+    }
+
+    /// <summary>
+    /// Starts a layer: everything drawn until <see cref="EndLayer"/> is put together first and then laid
+    /// onto the page as one, with the given opacity and blend mode (a PDF name such as <c>Multiply</c>, or
+    /// null for the normal one). That is what CSS means by the opacity of a box: where its background and
+    /// its text overlap, the text does not let the background show through.
+    /// </summary>
+    /// <remarks>
+    /// A tagged document marks its content piece by piece on the page, which a group of its own would hide
+    /// from the structure; there, and where the size of the page is not known, each piece of the layer is
+    /// given the opacity on its own instead, which looks the same wherever nothing in the layer overlaps.
+    /// </remarks>
+    public void BeginLayer(float alpha, string? blend)
+    {
+        EndText();
+        var grouped = !_tagging && _pageWidth > 0 && _pageHeight > 0;
+        _layers.Push(new Layer(_out, _inArtifact, _inTagged, alpha, blend, grouped));
+        if (grouped)
+        {
+            _out = Scratch(1024);
+        }
+        else
+        {
+            _out.Ascii("q /").Ascii(resources.GetGraphicsState(alpha, blend)).Ascii(" gs\n");
+        }
+
+        ResetGraphicsState();
+    }
+
+    public void EndLayer()
+    {
+        EndText();
+        var layer = _layers.Pop();
+        if (!layer.Grouped)
+        {
+            _out.Ascii("Q\n");
+            ResetGraphicsState();
+            return;
+        }
+
+        using var content = _out;
+        _out = layer.Output;
+        if (content.Length > 0)
+        {
+            var form = resources.GetForm(content.ToArray(), 0, 0, _pageWidth, _pageHeight);
+            _out.Ascii("q /").Ascii(resources.GetGraphicsState(layer.Alpha, layer.Blend)).Ascii(" gs /").Ascii(form).Ascii(" Do Q\n");
+        }
+
+        ResetGraphicsState();
+    }
+
+    /// <summary>
+    /// Starts drawing into nowhere: a box that keeps its place on the page but is not seen still lays out
+    /// what it holds, page by page, and only what it would have drawn is thrown away.
+    /// </summary>
+    public void BeginDiscard()
+    {
+        EndText();
+        _layers.Push(new Layer(_out, _inArtifact, _inTagged, 1, null, false));
+        _out = Scratch(256);
+        ResetGraphicsState();
+    }
+
+    /// <summary>
+    /// A stream for a layer, which the layer disposes of once it ends; the canvas only borrows the
+    /// streams it draws into, the page's included.
+    /// </summary>
+    private static ByteBuffer Scratch(int capacity) => new(capacity);
+
+    public void EndDiscard()
+    {
+        EndText();
+        EndMark();
+        var layer = _layers.Pop();
+        _out.Dispose();
+        _out = layer.Output;
+        _inArtifact = layer.InArtifact;
+        _inTagged = layer.InTagged;
         ResetGraphicsState();
     }
 
@@ -324,6 +443,118 @@ internal sealed class Canvas(DocumentResources resources)
         _fill = null;
         WriteRectanglePath(x, y, width, height);
         _out.Ascii(" f\n");
+    }
+
+    /// <summary>
+    /// Adds a rectangle whose corners may each be rounded by an ellipse of their own to the path being
+    /// built, as CSS rounds the corners of a box. Pair it with <see cref="BeginPath"/> and
+    /// <see cref="EndPath"/>, or with <see cref="BeginGroup"/> and <see cref="ClipPath"/>.
+    /// </summary>
+    public void RectanglePath(float x, float y, float width, float height, in CornerRadii radii)
+    {
+        if (!radii.Any)
+        {
+            WriteRectanglePath(x, y, width, height);
+            return;
+        }
+
+        const float k = 0.5523f;
+        float right = x + width, bottom = y + height;
+        var (tlx, tly) = (radii.TopLeftX, radii.TopLeftY);
+        var (trx, try_) = (radii.TopRightX, radii.TopRightY);
+        var (brx, bry) = (radii.BottomRightX, radii.BottomRightY);
+        var (blx, bly) = (radii.BottomLeftX, radii.BottomLeftY);
+
+        MoveTo(x + tlx, y);
+        LineTo(right - trx, y);
+        if (trx > 0 && try_ > 0)
+            CurveTo(right - trx + (trx * k), y, right, y + try_ - (try_ * k), right, y + try_);
+
+        LineTo(right, bottom - bry);
+        if (brx > 0 && bry > 0)
+            CurveTo(right, bottom - bry + (bry * k), right - brx + (brx * k), bottom, right - brx, bottom);
+
+        LineTo(x + blx, bottom);
+        if (blx > 0 && bly > 0)
+            CurveTo(x + blx - (blx * k), bottom, x, bottom - bly + (bly * k), x, bottom - bly);
+
+        LineTo(x, y + tly);
+        if (tlx > 0 && tly > 0)
+            CurveTo(x, y + tly - (tly * k), x + tlx - (tlx * k), y, x + tlx, y);
+
+        _out.Ascii(" h");
+    }
+
+    /// <summary>Fills a shape of corners rounded each its own way with a colour that may let what is behind it show through.</summary>
+    public void FillRectangle(float x, float y, float width, float height, in CornerRadii radii, Color color, float alpha)
+    {
+        if (width <= 0 || height <= 0 || alpha <= 0)
+            return;
+
+        if (alpha < 1)
+            BeginOpacityGroup(alpha);
+
+        BeginPath(color, null, 0);
+        RectanglePath(x, y, width, height, radii);
+        EndPath(fill: true, stroke: false);
+
+        if (alpha < 1)
+            EndGroup();
+    }
+
+    /// <summary>
+    /// Fills a shape with a gradient, placed by <paramref name="local"/> in the current layout coordinates.
+    /// A gradient that is partly transparent is drawn through a mask of that transparency.
+    /// </summary>
+    public void FillRectangle(float x, float y, float width, float height, in CornerRadii radii, Shading shading, Matrix local)
+    {
+        if (width <= 0 || height <= 0)
+            return;
+
+        BeginShadingPath(shading, local);
+        RectanglePath(x, y, width, height, radii);
+        EndPath(fill: true, stroke: false);
+    }
+
+    /// <summary>Fills a rectangle with a shading made of triangles, whose corners are in the current layout coordinates.</summary>
+    public void FillRectangle(float x, float y, float width, float height, List<MeshTriangle> triangles)
+    {
+        MarkContent();
+        if (width <= 0 || height <= 0 || triangles.Count == 0)
+            return;
+
+        EndText();
+        var mesh = new MeshShading([.. triangles]) { Matrix = _matrix };
+        var masked = mesh.HasAlpha;
+        if (masked)
+        {
+            _out.Ascii("q /").Ascii(resources.GetMeshMask(mesh, _pageWidth, _pageHeight)).Ascii(" gs\n");
+            ResetGraphicsState();
+        }
+
+        _out.Ascii("/Pattern cs /").Ascii(resources.GetMesh(mesh)).Ascii(" scn\n");
+        _fill = null;
+        WriteRectanglePath(x, y, width, height);
+        _out.Ascii(" f\n");
+
+        if (masked)
+            EndGroup();
+    }
+
+    /// <summary>
+    /// Draws one tile of a pattern and returns the name of the pattern that repeats it. The tile is drawn
+    /// in a space of its own, from (0, 0) to its size, which <paramref name="placement"/> puts into the
+    /// current layout coordinates; the copies stand <paramref name="xStep"/> and <paramref name="yStep"/>
+    /// apart. Fill a path with it through <see cref="BeginPatternPath"/>.
+    /// </summary>
+    public string Tile(float width, float height, float xStep, float yStep, Matrix placement, Action<Canvas> draw)
+    {
+        using var content = new ByteBuffer(256);
+        var inner = new Canvas(resources);
+        inner.BeginContent(content, width, height, Matrix.Identity);
+        draw(inner);
+        inner.EndPage();
+        return resources.GetTiling(content.ToArray(), 0, 0, width, height, xStep, yStep, Matrix.Multiply(placement, _matrix));
     }
 
     private void WriteRectanglePath(float x, float y, float width, float height)
@@ -558,12 +789,22 @@ internal sealed class Canvas(DocumentResources resources)
         {
             case ColorGlyphKind.Layers:
             {
+                // A file that promises all of its text reads back as Unicode needs a character for the
+                // layers too. They are given the character of the glyph they make up, and the whole is said
+                // to stand for that character once, so that it does not extract once for every layer.
+                var everyGlyph = resources.UnicodeForEveryGlyph;
+                if (everyGlyph)
+                    BeginActualText(usage.GlyphToText.TryGetValue(glyph, out var text) ? text : [codepoint]);
+
                 ShowGlyphs(style, style.Color, x, baseline, [glyph], [], 3);
                 foreach (var (layer, color) in colors.Layers(glyph))
                 {
-                    usage.Use(layer, 0);
+                    usage.Use(layer, everyGlyph ? codepoint : 0);
                     ShowGlyphs(style, color ?? style.Color, x, baseline, [layer], [], 0);
                 }
+
+                if (everyGlyph)
+                    EndActualText();
 
                 return true;
             }
@@ -642,8 +883,11 @@ internal sealed class Canvas(DocumentResources resources)
 
         // Text space has y pointing up; flip it into layout coordinates, place it, then map to the page.
         var placement = new Matrix(1, 0, 0, -1, x, baseline);
+
+        // A slanted face is made up by leaning the glyphs to the right: the skew is applied in text space,
+        // where y points up, so the top of a glyph moves right.
         if (style.Font.FakeItalic)
-            placement = Matrix.Multiply(new Matrix(1, 0, -0.2f, 1, 0, 0), placement);
+            placement = Matrix.Multiply(new Matrix(1, 0, 0.2f, 1, 0, 0), placement);
 
         WriteMatrix(Matrix.Multiply(placement, _matrix));
         _out.Ascii(" Tm ");

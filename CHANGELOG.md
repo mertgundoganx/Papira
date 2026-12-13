@@ -6,6 +6,233 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html):
 from 1.0 on, the public API only changes in a way that breaks code in a major version.
 
+## [1.6.0] - 2026-12-13
+
+Everything a browser-based HTML-to-PDF tool was still needed for. A whole document can be written from one
+HTML file, with its page sizes, margins and running headers in CSS; the style sheet language is read in
+full rather than in the part templates used to keep to; charts, e-invoices and web fonts are built in. A
+second review of everything Papira reads from outside closed what the new features opened. The public API
+only grows: code written for any 1.x release builds against this one unchanged.
+
+### Added
+
+- **Whole documents from HTML.** `Document.FromHtml(html)` and `Document.FromHtmlFile(path)` lay out a
+  complete document from markup: `@page` sizes, margins, `:first`/`:left`/`:right`/`:blank` and named
+  pages, the sixteen margin boxes with `counter(page)` and `counter(pages)`, `string-set` and `element()`
+  for running headers, and an outline built from the headings (`HtmlOptions.Bookmarks`). `HtmlOptions`
+  gains `PageSize` and `PageMargin` for markup that does not say. A file without `<!DOCTYPE html>` is laid
+  out in quirks mode, as Chrome lays it out, so a legacy template prints as it always has in a browser.
+- **Style sheets as browsers read them.** Attribute selectors with every operator, the `+` and `~`
+  combinators, the structural pseudo-classes, `:not()`, `:is()`, `:where()`, `:has()`, `:lang()` and
+  `:dir()`; `!important`, `@layer`, custom properties with `var()`, `@import` with media and layers,
+  `@media` with the whole query syntax and `@supports`. The colours of CSS Color 4 — `hwb()`, `lab()`,
+  `lch()`, `oklab()`, `oklch()` and `color()` in the predefined spaces — are read everywhere a colour is,
+  SVG included.
+- **Layout.** The whole of CSS grid (every track size, rows, named lines and areas, items that span tracks,
+  `auto-fill`/`auto-fit`, dense packing), floats with text flowing around them line by line, multi-column boxes (and
+  `MultiColumn(...)` in the fluent API), counters and `::marker`, `orphans` and `widows`, and flexible
+  boxes rewritten to the CSS algorithm, with `order`, `align-content` and items as wide as
+  their content. `position: fixed` repeats on every page of a whole document.
+- **Tables** as CSS lays them out: column widths shared out as Chrome shares them, `border-collapse` with
+  the borders of cells, rows, groups and columns resolved by the CSS rules, `col`/`colgroup`,
+  `table-layout: fixed`, and rows split across pages. Backgrounds of every kind, gradients and pictures
+  included, are painted from the table up to the cell, and a row's or a row group's gradient runs across
+  it rather than starting again in every cell; cells take rounded corners and shadows.
+- **Painting.** Linear, radial and conic gradients and their repeating forms, several background layers
+  with size, position, repeat, origin and clip, borders in every style with elliptical radii, `outline`,
+  `transform` in any combination, and in the fluent API `BackgroundLinearGradient`,
+  `BackgroundRadialGradient`, `BackgroundImage(...)`, `Translate` and `Skew`.
+- **Text.** Overlines, decoration colour, style (`solid`, `double`, `dotted`, `dashed`, `wavy`),
+  thickness and underline offset, word spacing, subscript, superscript and baseline shift — in markup and
+  on `TextStyle` and spans alike. Text from markup is drawn with the ligatures its font offers (fi, fl,
+  ffi…), as browsers draw it, unless `font-variant-ligatures` or `font-feature-settings` turns them off,
+  and pairs are kerned across the inline elements a word is split between; text extracted from the file
+  still reads letter by letter.
+- **Charts**: `BarChart`, `LineChart`, `AreaChart`, `PieChart` and `ScatterChart`, drawn as vectors, with
+  stacked and percent forms, titles, legends, axis titles, data labels and number formats of any culture.
+  A chart's `Alt` text makes it a figure in a tagged document.
+- **Web fonts.** WOFF and WOFF2, `@font-face` from a file beside the markup, a data URI or, with
+  `HtmlOptions.AllowRemoteFonts`, the network; `HtmlOptions.Font` and `Document.WithFont` give a document
+  fonts of its own without registering them for the whole process. `HtmlOptions.WebFonts(false)` turns
+  `@font-face` off for markup that should only use the fonts you gave it.
+- **Symbols are built in.** Stars, check marks, crosses, triangles, ballot boxes, arrows, shapes, dingbats,
+  mathematical and technical signs, box drawing and enclosed numbers — 1,890 symbols Lato lacks — are drawn
+  from a font Papira bundles, made from the Noto symbol fonts (SIL OFL), where they used to be left out. It
+  is tried after every font of the text, the markup, the document and the process, so a font you give that
+  has a symbol still draws it, and it is the same font on every machine: what Chrome would take from
+  whatever is installed comes out the same everywhere. Characters drawn as emoji unless asked otherwise
+  stay with the emoji font. `FontManager.SymbolFontFamily` names the font. It is unpacked only when a
+  document first needs it, and adds some 95 KB to the assembly.
+- **Inline boxes.** A `<span>`, `<mark>`, `<a>` or any inline element draws its background, gradient,
+  border, rounded corners and shadow around its text line by line, and its padding, border and margin take
+  room on the line, as in a browser: badges, highlighted words and pills come out as Chrome prints them.
+  A box broken over lines is sliced (`box-decoration-break: clone` repeats its edges on each piece), and
+  `opacity` applies to it. In the fluent API, `TextSpanDescriptor.BackgroundColor(color)` highlights a span.
+- **Right-to-left documents.** `direction`, the `dir` attribute (`auto` included), `<bdi>`, `<bdo>` and
+  every value of `unicode-bidi` are read as Chrome reads them. A paragraph in Arabic or Hebrew starts on the
+  right and `text-align: start`/`end` follow its direction; flexible boxes, grids, multi-column boxes and
+  tables run from the right, list markers hang on the right, and narrow blocks and absolutely placed boxes
+  stand against the right. The logical properties — `margin-inline`, `padding-block-start`, `inset-inline`,
+  `inline-size`, `border-start-end-radius`, `float: inline-start` and the rest — are mapped to the sides
+  the direction gives them. The fluent API's rows and tables still run from the left.
+- **`<fieldset>` and `<legend>`**: the legend sits on the top border, which is broken behind it, as in a
+  browser.
+- **E-invoices.** `Document.WithElectronicInvoice(xml, profile)` writes a Factur-X / ZUGFeRD invoice in
+  one call: the XML is attached under the name and relationship the profile asks for, the metadata
+  declares it, and the document becomes PDF/A-3 if it was not already archival. `PdfStandard.PdfA2u` and
+  `PdfA3u` are new, for archives that ask for text that can be extracted.
+- `Image.MaxDecodedPixels` sets how large a picture may be once decoded.
+
+### Security
+
+- A font in markup could take a gigabyte of memory from a few kilobytes: a WOFF2 that unpacks to far more
+  than it holds is refused before it is unpacked, the process font cache counts fonts at their unpacked
+  size, and one document reads at most 128 MB of fonts and 1,024 font files. Only the faces of families
+  the document names are read. A font that cannot be read is remembered as such, so the same broken file
+  named a thousand times is read once.
+- A grid of many auto-placed items, columns nested inside columns, and a style sheet that imports itself
+  or imports one that imports it back each took minutes, or ran the process out of memory; each now takes
+  well under a second. Every `@import` attempt counts toward the limit, whether it loads or not.
+- A request for a picture, style sheet or font sends no cookie, credential or proxy credential of the
+  process, and IPv6 addresses that carry an IPv4 one by translation (`::ffff:0:a.b.c.d`, `64:ff9b:1::/48`)
+  and Teredo addresses count as private.
+- A relative `url()` in a style sheet is resolved from where the sheet was read, as browsers resolve it,
+  so a picture named by a sheet fetched from the network is checked against the network permission rather
+  than read from the folder of the markup.
+- Markup could not climb out of `HtmlOptions.BaseDirectory` before, and now cannot by way of a link inside
+  the folder either; a path in markup is limited to 64 names.
+- A colour bitmap font whose glyphs all point at one large picture decoded it again for every glyph.
+- Markup nested as deep as it may go is laid out on a thread with a stack of its own once the calling
+  thread's runs low, so a thread with a small stack — half a megabyte on macOS — cannot be ended by a
+  stack overflow, which nothing can catch.
+
+### Fixed
+
+- **Inline-blocks and pictures in a line of text** stood in a row of their own rather than in the line:
+  `text-align`, `<br>`, a negative `text-indent`, wrapping before and after them and floats beside them did
+  not work as in a browser. They now stand in the paragraph's lines as words do, lined up as their
+  `vertical-align` says, an inline-block on its last line, as Chrome lines it up.
+- A `/` was taken as a place to break a line, so a date or a path could be split where Chrome keeps it
+  whole.
+- **`rem` was 12 points whatever the root said.** It is now the font size of `<html>`, in boxes, `calc()`,
+  `@page` rules and margin boxes alike; a media query reads it as the initial 16 pixels, as CSS says. In a
+  fragment of markup with no `<html>` of its own it is `HtmlOptions.FontSize`.
+- **Boxes stretched to a height did not pass it on.** A sidebar beside the content of a row with a
+  `min-height` or `height`, a column whose footer is pushed down with `margin-top: auto`, and cards in a grid
+  with `justify-content: space-between` now reach the bottom of the row as in Chrome; a row with a height
+  and a padding was as tall as both together.
+- `margin-left: auto` alone did not push a block with a width, or a table, to the right, and a block centred
+  with only a `max-width` or a percentage width was drawn half as wide as it should be.
+- A table that grows in a flexible box, or is stretched by a column or a grid area, now fills its place.
+- The `align` attribute of `div`, `td`, `th`, `tr` and the row groups, and `<center>`, place the blocks
+  inside as well as their text, as browsers do; a `th` follows the alignment its row gives.
+- An author's `margin: 0` did not take away the margin a browser gives `<dd>`, and a margin a style sheet
+  gives a list inside a list was dropped.
+- **Tables painted `rgba()` backgrounds and borders opaque**, and `border: … transparent` on a cell was drawn
+  in the text colour.
+- A border on some sides of a box only left a hairline along the others, and an `<hr>` with a border of its
+  own was drawn twice as thick.
+- **`z-index`** was not read: absolutely placed boxes are now painted in its order, and a fixed box with a
+  negative one, such as a watermark, goes over the page's background and under the text.
+- An inline `<svg>` ignored its `height` attribute and its `preserveAspectRatio`; `<img>` with a CSS
+  `width` or `height` kept the size its attributes gave. Circles and ellipses in SVG started at the top, so
+  a dash pattern began in the wrong place.
+- Content nested deep enough to need more stack than the calling thread has — a thread of the pool on macOS
+  has half a megabyte — ended the process; reading the markup, measuring, drawing and working out how narrow
+  a box can be now carry on on a thread with a stack of its own.
+- An element with `position: absolute` was placed against the outside of the border of the box it belongs
+  to; it is now placed against the inside of that border, as CSS says, so a corner ornament or a signature
+  row in a bordered frame lands where Chrome puts it.
+- **The background of the body painted only the body's box**: a document with `body { background: … }`
+  came out with a coloured band as tall as its content and white below it. As in a browser, the background
+  of the root — or of the body, where the root has none — now fills the page area of every page, and a body
+  that still paints a box of its own ends it where its content ends.
+- **The `font` shorthand was ignored in markup**: `font: bold 24px serif` came out 12 points and upright. It
+  is read as Chrome reads it — style, small capitals, weight and width, size, line height and families, the
+  system fonts, `var()` and `inherit` — and puts back everything it does not name, `line-height` and the
+  font features included, weighed against the longhands by importance, specificity and order. SVG text
+  reads it in its `style` attribute and style sheets.
+- `xx-small`, `x-small` and `small` were drawn larger than Chrome draws them, and `xxx-large` not at all.
+  `font-variant-numeric`, `font-variant-caps` and `font-feature-settings` set inside an element added to
+  what its parent asked for rather than replacing it, and `oblique` with an angle of less than 14 degrees
+  was set in italic, where Chrome sets it upright.
+- **Content was lost after an empty padding.** A padded element with nothing in it — an empty paragraph in
+  markup, or `Padding(…)` with no content in the fluent API — asked for a page of its own when there was no
+  room left, and the column it was in stopped drawing there: what followed it was not drawn at all.
+- Margins collapse as CSS 2.1 says in every case: a parent with its first and last child, through empty
+  blocks, and positive with negative ones. A margin at the top of a page that a break which was not asked
+  for left there is dropped, as Chrome drops it, and the page area is rounded to whole pixels as Chrome
+  rounds it. A document of paragraphs now breaks onto its pages on the same lines Chrome's print does,
+  where it was some 20 points out by the third page.
+- A paragraph that could not leave as many lines behind as `widows` asks for without leaving fewer than
+  `orphans` moved to the next page whole; it now keeps its orphans and lets the widows go, as Chrome does.
+- A flexible box sized to its content, such as one in a float or a table cell, took the whole width when
+  it ran in a column, and did not count its items' `flex-basis`.
+- **What `::before` and `::after` put in was drawn in the style of the element**, whatever their own rule
+  said: a bold red "Note:" came out as plain text. It is now a box of its own, as in a browser, with its own
+  font, colour, background, border and display; an empty `content: ""` makes a box too, which is how
+  templates draw a short rule under a heading. A `::marker` inside its item takes its font and colour.
+- An empty block with a border or a padding, such as `<div style="border-top:1px solid">`, took no room,
+  so the line it draws sat on top of the text after it.
+- Text in an SVG drawing did not take the font size, weight, style or family its group set; only its own
+  attributes counted.
+- A float written in running text disappeared when the document was laid out a second time, which a
+  footer with `counter(pages)` and balanced columns both do.
+- `font-kerning: none` also turned off the font's `dist` feature, which Tamil and other scripts need to
+  place their letters at all.
+- A box with `break-inside: avoid` that is taller than a page, or that contains a forced page break,
+  stopped the document; it is now broken over the pages it needs, as Chrome breaks it.
+- A float inside such a box could leave the layout repeating the same page until it reached the page
+  limit.
+- A forced page break inside a table cell, a grid item or a flexible item lost the content after it.
+- A box told how tall it is, with more content than fits and no room for it on the page, stopped the
+  document; what does not fit now runs into the room below, as a browser draws it.
+- `display: none` beside a float stopped the document.
+- Text written directly inside a `<table>` is drawn before the table, as browsers draw it, rather than
+  being lost; `<caption>` closes an open row.
+- `content(before)` in `string-set` counted wrong, and `:empty` matched an element that only held generated
+  content.
+- `var()` in `@page` rules and margin boxes was not resolved.
+- A markup fragment's root element styles (on `<html>` or `:root`) were ignored.
+- A WOFF2 font with a damaged compressed stream threw a compression exception rather than
+  `InvalidDataException`; in markup the font is skipped and the document still written.
+- Text set in an italic a font has no face for, which Papira slants itself, leaned to the left.
+- `Translate` and `Skew` accepted NaN, infinity and right angles; `BackgroundImageDescriptor.Size`
+  accepted sizes of zero.
+
+### Changed
+
+- **Text with symbols Lato lacks is laid out with them**, in the fluent API as in markup: a line that
+  holds one is as wide as the symbols make it, and at the normal line height as tall as the symbol font
+  asks for — a sixth of an em taller than a line of Lato alone, as a browser makes a line as tall as the
+  fonts used on it. A line of a set height keeps it.
+- **`vh` and `vw` are a share of the page inside its margins**, as Chrome measures them when it prints;
+  they used to be a share of the whole sheet.
+- **Lists are indented 40 pixels**, as browsers indent them, rather than 24.
+- **`Image.MaxDecodedPixels` defaults to 64 million pixels.** 1.5 decoded a PNG up to 134 million; a
+  picture larger than 64 million pixels (8,000 × 8,000) needs the limit raised.
+- A font in `@font-face` is only read if the document names its family somewhere: in a `font-family` or
+  `font` declaration, a custom property, a `face` attribute or `HtmlOptions.DefaultFontFamily`. A family
+  named only by the `TextStyle` around a container of markup is no longer loaded from the markup's
+  `@font-face`; register it with `HtmlOptions.Font` instead.
+- Text from markup is broken into words that are shaped once and reused, and a table is planned once per
+  page rather than at every measure. Plain text takes a shorter path through line breaking and shaping,
+  and an element with no style of its own, as most cells of a table are, skips the cascade and the box
+  around it. Text from the fluent API lays out about 18% faster than in 1.5, and three pages of markup
+  paragraphs about 4% faster, though markup now does more: bidirectional text, inline boxes, the cascade
+  of a browser. A table of 200 rows takes about 1.7 ms, some 10% longer than in 1.5, because its columns
+  are now sized the way CSS sizes them, from the narrowest each can be as well as the widest. Each case
+  allocates less memory than in 1.5.
+- **Browser defaults follow Chrome's**: `<dt>` is no longer bold, links are #0000EE and only `a[href]` is
+  one, a narrower `<hr>` is centred, `<dfn>` is italic, `<mark>` text black, `<nobr>` does not wrap and
+  `abbr[title]` is underlined with dots.
+- **`SvgImage.Width` and `Height`**: a percentage size in the drawing is no longer taken as its size in
+  user units, and where only one of the two is given, the other follows from the `viewBox`.
+- Where the root reads right to left, the page area is rounded to whole pixels from its right edge, as
+  Chrome rounds it.
+- The keyword values of CSS are read without regard to case after the cascade, as browsers read them.
+- `size: A6` and the other paper sizes Chrome does not know are ignored in `@page`, as Chrome ignores them.
+
 ## [1.5.0] - 2026-12-13
 
 A review of everything Papira reads from outside — markup, style sheets, pictures, fonts and the network —
@@ -272,6 +499,7 @@ First public release.
 - Deterministic output: identical input (with a fixed `CreationDate`) produces byte-identical files.
 - Hardened parsing of untrusted fonts and images: size limits, bounded decompression and validation of all offsets.
 
+[1.6.0]: https://github.com/mertgundoganx/Papira/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/mertgundoganx/Papira/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/mertgundoganx/Papira/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/mertgundoganx/Papira/compare/v1.4.0...v1.4.1

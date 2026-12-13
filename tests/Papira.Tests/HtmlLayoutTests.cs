@@ -376,12 +376,13 @@ public class HtmlLayoutTests
     [Fact]
     public void A_length_may_be_a_share_of_the_page()
     {
-        // A tenth of an A4 page is 84.19 points, and a box of that height stands where one is told to.
+        // A browser measures the viewport of a printed page inside its margins: a tenth of an A4 page with
+        // margins of 40 points is 76.19 points, and a box of that height stands where one is told to.
         var share = Html("<div style='height:10vh'>ust</div><p>sonra</p>");
-        var points = Html("<div style='height:84.19pt'>ust</div><p>sonra</p>");
+        var points = Html("<div style='height:76.19pt'>ust</div><p>sonra</p>");
 
         Assert.Equal(Place(points, "sonra").Y, Place(share, "sonra").Y, 1);
-        Assert.True(Place(share, "sonra").Y < Place(share, "ust").Y - 84, "the box is as tall as it was told");
+        Assert.True(Place(share, "sonra").Y < Place(share, "ust").Y - 76, "the box is as tall as it was told");
     }
 
     [Fact]
@@ -504,7 +505,10 @@ public class HtmlLayoutTests
             "<style>tr:nth-child(even) td { background: #ff0000 }</style>" +
             "<table><tr><td>bir</td></tr><tr><td>iki</td></tr><tr><td>uc</td></tr><tr><td>dort</td></tr></table>");
 
-        Assert.Equal(2, Regex.Count(pdf.PageContents()[0], "1 0 0 rg"));
+        // The table paints the backgrounds of its cells together, so the red is set once for both of them.
+        var red = Regex.Match(pdf.PageContents()[0], @"1 0 0 rg\n((?:[-\d. ]+ re f\n)+)");
+        Assert.True(red.Success);
+        Assert.Equal(2, Regex.Count(red.Groups[1].Value, " re f"));
     }
 
     [Fact]
@@ -808,13 +812,14 @@ public class HtmlLayoutTests
     }
 
     [Fact]
-    public void A_shadow_cast_inside_the_box_is_left_out()
+    public void A_shadow_cast_inside_the_box_is_drawn_within_it()
     {
         var inset = Html("<div style='width:100pt;height:50pt;box-shadow:inset 0 2pt 6pt #000'>golge</div>");
         var none = Html("<div style='width:100pt;height:50pt'>golge</div>");
 
-        Assert.DoesNotContain("/SMask", inset.Raw, StringComparison.Ordinal);
-        Assert.Equal(none.PageContents()[0].Length, inset.PageContents()[0].Length);
+        // The soft edge is a picture, as it is for a shadow cast outside the box.
+        Assert.Contains("/SMask<</Type/Mask/S/Luminosity", inset.Raw, StringComparison.Ordinal);
+        Assert.DoesNotContain("/SMask", none.Raw, StringComparison.Ordinal);
     }
 
     [Fact]

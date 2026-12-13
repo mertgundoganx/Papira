@@ -7,10 +7,11 @@ namespace Papira;
 /// How a piece of HTML is read: where its pictures are, which style sheets apply to it, and the text
 /// it starts from.
 /// </summary>
-public sealed class HtmlOptions
+public sealed partial class HtmlOptions
 {
     private readonly List<string> _styleSheets = [];
     private readonly Dictionary<string, object> _resources = new(StringComparer.Ordinal);
+    private Papira.Fonts.FontScope? _fonts;
 
     /// <summary>
     /// What has already been read for a source. A template that shows the same picture several times —
@@ -27,7 +28,13 @@ public sealed class HtmlOptions
     internal float ZoomFactor { get; private set; } = 1;
 
     /// <summary>How wide the page is, which is what a style sheet's "@media (min-width: …)" is answered with.</summary>
-    internal float Width { get; private set; } = 595.28f;
+    internal float Width { get; set; } = 595.28f;
+
+    /// <summary>
+    /// Whether the markup is a whole document written without a doctype, which a browser lays out in quirks
+    /// mode. Markup laid out in a container is a piece of a page, and never is.
+    /// </summary>
+    internal bool Quirks { get; set; }
 
     internal Papira.Html.RemoteImages? Remote { get; private set; }
 
@@ -36,10 +43,20 @@ public sealed class HtmlOptions
     internal Color? TextColor { get; private set; }
 
     /// <summary>
+    /// The fonts only this markup sees: those given with <see cref="Font(string, byte[])"/>, and those the
+    /// <c>@font-face</c> rules of its style sheets add while it is read.
+    /// </summary>
+    internal Papira.Fonts.FontScope Fonts => _fonts ??= new Papira.Fonts.FontScope();
+
+    /// <summary>True once a font has been given to this markup.</summary>
+    internal bool HasFonts => _fonts is { IsEmpty: false };
+
+    /// <summary>
     /// The folder the <c>src</c> of a picture and the <c>href</c> of a style sheet are resolved against.
     /// Only a path relative to it is read, and only a file inside it: an absolute path, a <c>file:</c>
-    /// address or a path that climbs out of the folder names nothing. Without it, no file is read, and
-    /// only pictures given as a data URI or registered with <see cref="Resource(string, Image)"/> can be drawn.
+    /// address, a path that climbs out of the folder or a link inside it that leads out of it names
+    /// nothing. Without it, no file is read, and only pictures given as a data URI or registered with
+    /// <see cref="Resource(string, Image)"/> can be drawn.
     /// </summary>
     public HtmlOptions BaseDirectory(string path)
     {
@@ -84,7 +101,8 @@ public sealed class HtmlOptions
     /// <summary>
     /// How wide the page the markup is laid out on is, in points. A style sheet may say that some of its
     /// rules only apply to a page of a certain width, and this is what such a rule is answered with; the
-    /// zoom is taken into account by itself. Default: the width of an A4 page.
+    /// zoom is taken into account by itself. Default: the width of an A4 page. A document made with
+    /// <see cref="Document.FromHtml"/> answers with the width of its pages instead, as a browser does.
     /// </summary>
     public HtmlOptions PageWidth(float points)
     {
@@ -123,7 +141,10 @@ public sealed class HtmlOptions
     /// <summary>
     /// The size, in points, that <c>1em</c> refers to at the top of the document. Text that states no
     /// size of its own is left to the style of the document around it; this only scales relative sizes.
-    /// Default: 12.
+    /// It is the size of the root, the &lt;html&gt; element, unless a style sheet gives that one of its own,
+    /// and so what <c>1rem</c> refers to throughout; markup with no &lt;html&gt; or &lt;body&gt; of its own,
+    /// as a piece of a page usually is, has no root to set it, and its <c>rem</c> are always this size.
+    /// Default: 12, the 16 pixels a browser starts from.
     /// </summary>
     public HtmlOptions FontSize(float points)
     {
@@ -153,6 +174,23 @@ public sealed class HtmlOptions
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(family);
         FontFamily = family;
+        return this;
+    }
+
+    /// <summary>
+    /// A font the markup can name in <c>font-family</c>, under <paramref name="familyName"/>, as if a style sheet
+    /// declared it with <c>@font-face</c>. Only this markup sees it: it is found before the fonts of the
+    /// document and those registered with <see cref="FontManager"/>, and nothing else is affected. Call it once
+    /// for each face of a family — regular, bold, italic — and the weight and slant each file states decide
+    /// which is used where. The font may be a .ttf, .otf, .ttc, .woff or .woff2 file; the data is copied.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The data is not a valid font.</exception>
+    /// <exception cref="NotSupportedException">The font has no outlines Papira can draw.</exception>
+    public HtmlOptions Font(string familyName, byte[] data)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(familyName);
+        ArgumentNullException.ThrowIfNull(data);
+        Fonts.Add(data, familyName);
         return this;
     }
 
@@ -197,6 +235,18 @@ public sealed class HtmlOptions
         if (string.IsNullOrWhiteSpace(href))
             return null;
 
+        // A sheet is read once however often it is linked or imported; a sheet that imports itself thousands
+        // of times would otherwise be read from the disk as often.
+        if (_loaded.TryGetValue("css:" + href, out var already))
+            return already as string;
+
+        var sheet = ReadStyleSheet(href);
+        _loaded["css:" + href] = sheet;
+        return sheet;
+    }
+
+    private string? ReadStyleSheet(string href)
+    {
         return Read<string>(() =>
         {
             if (TryDataUri(href, out _, out var data))
@@ -261,7 +311,7 @@ public sealed class HtmlOptions
         return image;
     }
 
-    private Image? ReadImage(string source)
+    private Image? ReadImage(string source, DecodeGate? gate = null)
     {
         if (_resources.TryGetValue(source, out var registered))
         {
@@ -272,11 +322,22 @@ public sealed class HtmlOptions
         return Read<Image>(() =>
         {
             var image = Open(source);
+            if (image == null)
+                return null;
 
             // Only the header of a picture is read when it is opened; its pixels are decoded later, while
             // the document is written, where damage could no longer leave the picture out. They are decoded
             // here instead, so that a picture that is damaged past its header is left out like any other.
-            _ = image?.Encoded;
+            var held = gate?.Enter(image.DecodeCost) ?? 0;
+            try
+            {
+                _ = image.Encoded;
+            }
+            finally
+            {
+                gate?.Exit(held);
+            }
+
             return image;
         });
     }
@@ -325,13 +386,15 @@ public sealed class HtmlOptions
     /// The markup is often a template filled with data, and the data may come from anyone, so a source is
     /// only ever a path relative to the folder the application named: one that names a scheme (file:, a
     /// drive), starts at a root or at another machine (which on Windows would hand that machine the
-    /// credentials of the process), or climbs out of the folder with "..", names nothing. Without a folder,
-    /// no file is read at all.
+    /// credentials of the process), or climbs out of the folder with "..", names nothing. Nor does one that
+    /// leads out of the folder through a link inside it: the links along the path are followed as the
+    /// system would follow them, and the file it would open has to be inside the folder too. Without a
+    /// folder, no file is read at all.
     /// </remarks>
     private string? Path(string source)
     {
         if (Directory == null || source.Length == 0 || source.Contains(':', StringComparison.Ordinal) ||
-            System.IO.Path.IsPathRooted(source))
+            System.IO.Path.IsPathRooted(source) || Names(source) > MaxNames)
         {
             return null;
         }
@@ -342,7 +405,115 @@ public sealed class HtmlOptions
 
         var full = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, source));
         var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return full.StartsWith(root, comparison) ? full : null;
+        if (!full.StartsWith(root, comparison))
+            return null;
+
+        // The folder itself may be reached through a link, which is the application's business; it is
+        // resolved once, and every path is then followed from where it really is.
+        var real = _realRoot;
+        if (real == null || !string.Equals(real.Given, root, StringComparison.Ordinal))
+        {
+            var drive = System.IO.Path.GetPathRoot(root)!;
+            _realRoot = real = new RealRoot(root, Resolve(drive, root[drive.Length..]));
+        }
+
+        if (real.Real == null || Resolve(real.Real, full[root.Length..]) is not { } target)
+            return null;
+
+        var inside = System.IO.Path.EndsInDirectorySeparator(real.Real) ? real.Real : real.Real + System.IO.Path.DirectorySeparatorChar;
+        return target.StartsWith(inside, comparison) ? target : null;
+    }
+
+    /// <summary>
+    /// How many names a path the markup gives may have. Each costs a look at the disk, and a real path has a
+    /// handful; one of thousands of "a/" is only there to make the disk be looked at thousands of times.
+    /// </summary>
+    private const int MaxNames = 64;
+
+    private static int Names(string path)
+    {
+        var names = 1;
+        foreach (var c in path)
+        {
+            if (c == System.IO.Path.DirectorySeparatorChar || c == System.IO.Path.AltDirectorySeparatorChar)
+                names++;
+        }
+
+        return names;
+    }
+
+    /// <summary>The folder as it was given, and where it really is once the links on the way are followed.</summary>
+    private sealed record RealRoot(string Given, string? Real);
+
+    private RealRoot? _realRoot;
+
+    /// <summary>How many links one path may pass through, as many as the system itself follows.</summary>
+    private const int MaxLinks = 40;
+
+    /// <summary>
+    /// The path that <paramref name="relative"/> leads to from the real folder <paramref name="start"/>,
+    /// following every link on the way as the system does when the file is opened: a link is replaced by
+    /// where it points, and ".." after it climbs from there, not from the link. Null where the links go
+    /// round in a circle or cannot be read. Each name costs one look at the disk, and only the names below
+    /// the folder are looked at.
+    /// </summary>
+    private static string? Resolve(string start, string relative)
+    {
+        var pending = new Stack<string>();
+        Push(relative);
+
+        var current = start;
+        var links = 0;
+        while (pending.TryPop(out var name))
+        {
+            if (name == ".")
+                continue;
+
+            if (name == "..")
+            {
+                current = System.IO.Path.GetDirectoryName(current) ?? current;
+                continue;
+            }
+
+            var next = System.IO.Path.Join(current, name);
+            string? target;
+            try
+            {
+                target = new FileInfo(next).LinkTarget;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+
+            if (target == null)
+            {
+                current = next;
+                continue;
+            }
+
+            if (++links > MaxLinks)
+                return null;
+
+            // A link names a path from the root, or one from the folder it stands in.
+            if (System.IO.Path.IsPathRooted(target))
+            {
+                var root = System.IO.Path.GetPathRoot(target)!;
+                current = System.IO.Path.IsPathFullyQualified(target) ? root : System.IO.Path.GetPathRoot(current)!;
+                target = target[root.Length..];
+            }
+
+            Push(target);
+        }
+
+        return current;
+
+        void Push(string path)
+        {
+            var names = path.Split([System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            for (var i = names.Length - 1; i >= 0; i--)
+                pending.Push(names[i]);
+        }
     }
 
     /// <summary>
