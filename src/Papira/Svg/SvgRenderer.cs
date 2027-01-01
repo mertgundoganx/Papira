@@ -397,8 +397,11 @@ internal sealed class SvgRenderer(Canvas canvas)
 
     /// <summary>The text style a run is drawn with: the font it asks for, at the size it asks for.</summary>
     private static TextStyle Style(SvgTextRun run, float letterSpacing) =>
-        TextStyle.Default
-            .FontFamily(run.Family ?? FontManager.DefaultFontFamily)
+        (TextStyle.Default with
+        {
+            Family = run.Families?[0] ?? FontManager.DefaultFontFamily,
+            Substitutes = run.Families?.Length > 1 ? run.Families[1..] : null,
+        })
             .FontSize(run.FontSize)
             .FontWeight(run.Weight)
             .Italic(run.Italic)
