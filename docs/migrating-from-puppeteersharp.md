@@ -1,3 +1,7 @@
+---
+title: Moving from PuppeteerSharp to Papira
+description: Replace headless Chrome with a managed .NET library for print templates. Every PuppeteerSharp PDF option and its counterpart.
+---
 # Moving from PuppeteerSharp to Papira
 
 PuppeteerSharp drives a real Chrome, so it prints whatever Chrome can show. Papira lays out the HTML itself, so
@@ -27,9 +31,13 @@ await page.PdfAsync("report.pdf", new PdfOptions
 
 ```csharp
 // Papira
+using Papira;
+
+var html = File.ReadAllText("report.html");
+
 Document.FromHtml(html, options => options
         .PageSize(PageSizes.A4)
-        .PageMargin(PageSizes.Millimetre(15), PageSizes.Millimetre(20), PageSizes.Millimetre(15), PageSizes.Millimetre(20)))
+        .PageMargin(Unit.Millimetre(15), Unit.Millimetre(20), Unit.Millimetre(15), Unit.Millimetre(20)))
     .GeneratePdf("report.pdf");
 ```
 
@@ -49,7 +57,7 @@ like and from as many threads at once: it is a description, not a browser tab.
 | `PreferCSSPageSize = true` | Always: an `@page` rule wins over the options, as it does in Chrome with this flag |
 | `PrintBackground = true` | Always: backgrounds are drawn |
 | `Scale` | `options.Zoom(factor)` |
-| `DisplayHeaderFooter`, `HeaderTemplate`, `FooterTemplate` | The `@page` margin boxes, for example `@bottom-right { content: "Page " counter(page) " of " counter(pages); }`. Running headers use `string-set` and `position: running()` with `element()`. See [Whole documents from HTML](../README.md#-whole-documents-from-html). |
+| `DisplayHeaderFooter`, `HeaderTemplate`, `FooterTemplate` | The `@page` margin boxes, for example `@bottom-right { content: "Page " counter(page) " of " counter(pages); }`. Running headers use `string-set` and `position: running()` with `element()`. See [Whole documents from HTML](https://github.com/mertgundoganx/Papira/blob/main/README.md#-whole-documents-from-html). |
 | `<span class="pageNumber">`, `<span class="totalPages">` in a template | `counter(page)` and `counter(pages)` in a margin box. In a header or footer built with the fluent API, the same `pageNumber` and `totalPages` classes work. |
 | `Outline = true` | `options.Bookmarks()` |
 | `Tagged = true` | `WithSettings(new DocumentSettings { Tagged = true })` writes a tagged, accessible file (PDF/UA) |
@@ -64,9 +72,11 @@ like and from as many threads at once: it is a description, not a browser tab.
 - **JavaScript is not run.** Anything a script builds, such as a chart drawn by Chart.js or a table filled by
   `fetch`, has to be in the markup already. For charts, Papira has its own (`BarChart`, `LineChart`,
   `PieChart` and others), drawn as vectors. An SVG made on the server also works.
-- **Fonts are the ones you give it.** Chrome falls back to any font installed on the machine; Papira does not.
-  Use `@font-face` in the template, or `options.Font(family, bytes)`. Symbols such as ✓, ★ or ▲ that your
-  fonts lack come from a symbol font Papira bundles (see [Fallback fonts](../README.md#-fallback-fonts)).
+- **Give it the fonts you want.** Papira looks for each family of a `font-family` list among the fonts it was
+  given and then those installed on the machine, and sets the text in Lato, which it bundles, where it finds
+  none. So that the file is the same on your machine and in a container, use `@font-face` in the template or
+  `options.Font(family, bytes)`. Symbols such as ✓, ★ or ▲ that your
+  fonts lack come from a symbol font Papira bundles (see [Fallback fonts](https://github.com/mertgundoganx/Papira/blob/main/README.md#-fallback-fonts)).
 - **Files are read only from one folder.** Relative paths are read from `BaseDirectory`, which defaults to the
   HTML file's folder for `FromHtmlFile`. Absolute paths and `file:` addresses read nothing. Nothing is fetched
   over the network unless you allow it, and private addresses are refused even then.
@@ -75,7 +85,7 @@ like and from as many threads at once: it is a description, not a browser tab.
   `writing-mode` is not supported.
 - **`monospace` asks for Courier New**, which Papira does not bundle; Chrome picks a font of the system,
   such as Menlo on macOS. Give the monospaced font you want with `@font-face` if code or figures in it matter.
-- What is supported and what is not is listed in the [HTML table](../README.md#-html-templates) of the readme.
+- What is supported and what is not is listed in the [HTML table](https://github.com/mertgundoganx/Papira/blob/main/README.md#-html-templates) of the readme.
 
 ## What you can remove
 
