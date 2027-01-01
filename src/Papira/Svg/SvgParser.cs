@@ -1,4 +1,5 @@
 using System.Xml;
+using Papira.Html;
 using Papira.Infrastructure;
 using Papira.Rendering;
 
@@ -753,7 +754,7 @@ internal sealed class SvgParser
     }
 
     /// <summary>What a piece of text inherits: the font it is written in and where it is anchored.</summary>
-    internal readonly record struct TextProperties(string? Family, float FontSize, FontWeight Weight, bool Italic, float LetterSpacing, SvgTextAnchor Anchor)
+    internal readonly record struct TextProperties(string[]? Families, float FontSize, FontWeight Weight, bool Italic, float LetterSpacing, SvgTextAnchor Anchor)
     {
         public static TextProperties Initial => new(null, 16, FontWeight.Normal, false, 0, SvgTextAnchor.Start);
     }
@@ -804,7 +805,7 @@ internal sealed class SvgParser
                     Y = pending.Y ?? [],
                     Dx = pending.Dx ?? [],
                     Dy = pending.Dy ?? [],
-                    Family = properties.Family,
+                    Families = properties.Families,
                     FontSize = properties.FontSize,
                     Weight = properties.Weight,
                     Italic = properties.Italic,
@@ -835,9 +836,9 @@ internal sealed class SvgParser
         if (Value(element, declarations, "font-size") is { Length: > 0 } sizeText)
             size = SvgValues.Length(sizeText, inherited.FontSize, inherited.FontSize, inherited.FontSize);
 
-        var family = inherited.Family;
+        var families = inherited.Families;
         if (Value(element, declarations, "font-family") is { Length: > 0 } familyText)
-            family = FirstFamily(familyText) ?? family;
+            families = HtmlValues.Families(familyText) ?? families;
 
         var weight = inherited.Weight;
         if (Value(element, declarations, "font-weight") is { Length: > 0 } weightText)
@@ -862,22 +863,7 @@ internal sealed class SvgParser
             };
         }
 
-        return new TextProperties(family, size, weight, italic, spacing, anchor);
-    }
-
-    /// <summary>The first family of a list that is not one of the generic names.</summary>
-    private static string? FirstFamily(string text)
-    {
-        foreach (var part in text.Split(','))
-        {
-            var family = part.Trim().Trim('"', '\'');
-            if (family.Length == 0 || family is "serif" or "sans-serif" or "cursive" or "fantasy" or "system-ui")
-                continue;
-
-            return family is "monospace" ? "Courier New" : family;
-        }
-
-        return null;
+        return new TextProperties(families, size, weight, italic, spacing, anchor);
     }
 
     private static FontWeight Weight(string text, FontWeight fallback) => text.Trim() switch

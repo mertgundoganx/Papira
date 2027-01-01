@@ -57,7 +57,8 @@ internal sealed class SvgTextRun
 
     public float[] Dy { get; init; } = [];
 
-    public string? Family { get; init; }
+    /// <summary>The families the run asks for, in the order they are tried.</summary>
+    public string[]? Families { get; init; }
 
     public float FontSize { get; init; } = 16;
 
