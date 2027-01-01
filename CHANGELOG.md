@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html):
 from 1.0 on, the public API only changes in a way that breaks code in a major version.
 
+## [1.6.1] - 2027-01-01
+
+Two fixes to how style sheets are read, and documentation that compiles.
+
+### Fixed
+
+- **Every family of a `font-family` list is tried**, in order, before the text is set in Lato. Papira looked for the
+  first one only, so `Inter, Arial, sans-serif` came out in Lato where Inter was missing, even with Arial at hand.
+  Characters a family lacks are taken from the next ones in the list first. The same goes for text in an SVG drawing.
+  A template that names an installed font further down its list will now be set in it; give Papira the font, or set
+  `FontManager.UseSystemFonts = false`, to have the same file on every machine.
+- **A shorthand undoes what was said of one side before it.** After `border-bottom: 1px solid`, a later
+  `border: none` still drew the line; the same held for `margin`, `padding` and the parts of a border.
+- A subscript or superscript in a font given to the document or the markup takes its size and place from that font.
+- The first two examples of the readme and the main one of the PuppeteerSharp guide compile, and the links of the
+  readme work on nuget.org.
+
+### Added
+
+- A [documentation site](https://mertgundoganx.github.io/Papira/) with a comparison with other libraries and guides
+  for moving from MigraDoc, PDFsharp and QuestPDF.
+- `tools/chrome-parity`, which compares Papira with Chrome word by word and can be run by anyone. It takes the place
+  of the figures the readme gave before, which could not be checked from the repository.
+- CI compiles the complete examples of the documentation and runs both bidirectional test files of Unicode, which
+  were only run by hand before.
+
 ## [1.6.0] - 2026-12-13
 
 Everything a browser-based HTML-to-PDF tool was still needed for. A whole document can be written from one
@@ -499,6 +525,7 @@ First public release.
 - Deterministic output: identical input (with a fixed `CreationDate`) produces byte-identical files.
 - Hardened parsing of untrusted fonts and images: size limits, bounded decompression and validation of all offsets.
 
+[1.6.1]: https://github.com/mertgundoganx/Papira/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/mertgundoganx/Papira/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/mertgundoganx/Papira/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/mertgundoganx/Papira/compare/v1.4.1...v1.4.2

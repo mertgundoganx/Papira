@@ -13,13 +13,13 @@
 
   <PropertyGroup Label="Package">
     <PackageId>Papira</PackageId>
-    <Version>1.6.0</Version>
+    <Version>1.6.1</Version>
     <Authors>Mert Gundogan</Authors>
     <Copyright>Copyright (c) 2026 Mert Gundogan</Copyright>
-    <Description>Fast, free, dependency-free PDF generation for .NET — from C# or from the HTML templates you already have. Fluent layout with automatic pagination and tables; HTML and CSS templates with flexbox, grid and style sheets, laid out within a point of what a browser prints; PDF/A archiving and PDF/UA accessible output; fillable forms; digital signatures; AES-256 encryption; QR codes and barcodes; SVG; images; right-to-left, Indic and colour-emoji text. No browser, no native libraries, no third-party packages. Trimming and Native AOT compatible. MIT licensed, commercial use included.</Description>
+    <Description>PDF generation for .NET, from C# or from the HTML templates you already have: HTML to PDF without a browser, no native libraries, no third-party packages. Fluent layout with automatic pagination and tables; HTML and CSS templates with flexbox, grid and style sheets, laid out as a browser prints them; PDF/A archiving and PDF/UA accessible output; fillable forms; digital signatures; AES-256 encryption; QR codes and barcodes; SVG; images; right-to-left, Indic and colour-emoji text. Trimming and Native AOT compatible. MIT licensed, commercial use included.</Description>
     <PackageTags>pdf;pdf-generation;pdf-library;html-to-pdf;html;css;report;reporting;invoice;document;layout;fluent;pdfa;pdf-ua;accessibility;forms;signature;encryption;qrcode;barcode;svg;unicode;rtl;aot;nativeaot;trimming</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/mertgundoganx/Papira</PackageProjectUrl>
+    <PackageProjectUrl>https://mertgundoganx.github.io/Papira/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/mertgundoganx/Papira</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageReadmeFile>README.md</PackageReadmeFile>

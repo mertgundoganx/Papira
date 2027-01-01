@@ -2,8 +2,10 @@
 
 # Papira
 
-**Fast, free, dependency-free PDF generation for .NET** — no browser, no native libraries, no
-third-party packages. Just C#.
+**Build PDFs in C#, or from the HTML templates you already have** — no browser, no native libraries, no
+third-party packages, and an MIT licence whatever the size of your company.
+
+[Documentation](https://mertgundoganx.github.io/Papira/) · [HTML to PDF](https://mertgundoganx.github.io/Papira/html-to-pdf.html) · [Compared with QuestPDF, MigraDoc and PuppeteerSharp](https://mertgundoganx.github.io/Papira/comparison.html)
 
 [![CI](https://github.com/mertgundoganx/Papira/actions/workflows/ci.yml/badge.svg)](https://github.com/mertgundoganx/Papira/actions/workflows/ci.yml)
 [![NuGet](https://img.shields.io/nuget/v/Papira.svg)](https://www.nuget.org/packages/Papira)
@@ -18,6 +20,8 @@ have. Everything is part of the library: the PDF writer, the TrueType parser, th
 image decoders, the text shaper and the layout engine.
 
 ```csharp
+using Papira;
+
 Document.Create(document => document.Page(page =>
 {
     page.Size(PageSizes.A4).Margin(40);
@@ -39,7 +43,7 @@ of [the samples in this repository](#-samples).*
 | 🪶 **Nothing to install** | One package, **zero dependencies**, no browser and no native binaries — it runs in a scratch container |
 | 🔤 **Real typography** | Kerning and ligatures from the font itself, fonts embedded as subsets, text that stays selectable and searchable |
 | 🌍 **Every writing system** | Right-to-left, cursive Arabic, the nine scripts of India, and colour emoji — compared glyph by glyph with HarfBuzz |
-| 🌐 **Your HTML templates** | Flexible boxes, grids, tables, pictures, style sheets — laid out **within a point of what Chrome prints** |
+| 🌐 **Your HTML templates** | Flexible boxes, grids, tables, pictures, style sheets — laid out [close to what Chrome prints](https://github.com/mertgundoganx/Papira/blob/main/tools/chrome-parity/RESULTS.md) |
 | ♿ **Accessible** | One setting writes the structure beside the pages; the output passes **PDF/UA-1** |
 | 🗄️ **Archivable** | **PDF/A-2b/2u** and **PDF/A-3b/3u**, with attachments, and **Factur-X / ZUGFeRD** e-invoices |
 | ✍️ **Signed and sealed** | Sign with a certificate as the file is written, or lock it with AES-256 |
@@ -66,12 +70,27 @@ And how far the output has been checked against something else:
 
 | | |
 | --- | --- |
-| ✅ Tests | **1,649**, run on .NET 8, 10 and 11, on Linux, macOS and Windows, and in a container with no fonts at all |
-| 🌐 Against Chrome | **23 templates** of real markup — invoices, statements, payslips, reports, certificates, an Arabic letter — word by word: lines exactly as tall, text a tenth of a point apart |
+| ✅ Tests | **1,688**, run on .NET 8, 10 and 11, on Linux, macOS and Windows, and in a container with no fonts at all |
+| 🌐 Against Chrome | **8 templates**, word by word, with [a tool you can run](https://github.com/mertgundoganx/Papira/blob/main/tools/chrome-parity/README.md): the same pages, 95 words in 100 within 0.1 pt across and 0.5 pt down. [One table is off by up to 17.6 pt](https://github.com/mertgundoganx/Papira/blob/main/tools/chrome-parity/RESULTS.md) |
 | 🔠 Against HarfBuzz | Tens of thousands of lines of Arabic, Hebrew and Indic text, glyph by glyph |
 | 📜 Against veraPDF and Mustang | PDF/A-2b, PDF/A-3b, PDF/A-3u and PDF/UA-1, and a Factur-X invoice, on every build |
-| 🔍 Against the Unicode tests | Both bidirectional conformance files — **861,948 cases** |
+| 🔍 Against the Unicode tests | Both bidirectional conformance files — **861,948 cases**, on every build |
 | 🖼️ Against libwebp and fontTools | 229 pictures and 6,888 glyph outlines, identical |
+
+## ⚖️ Compared with other libraries
+
+| | Papira | QuestPDF | PDFsharp / MigraDoc | PuppeteerSharp |
+| --- | --- | --- | --- | --- |
+| Licence | MIT | Its own; paid above 1M USD revenue | AGPL or paid since 6.5 | MIT |
+| Needs at run time | Nothing | Native libraries | Managed packages | A browser |
+| HTML input | Yes | No | No | Yes, with JavaScript |
+| Opens or merges existing PDFs | **No** | In part | Yes | No |
+| Forms and signatures | Both | Neither yet | Signatures, limited forms | Neither |
+| First release | 2026 | 2020 | 2005 | 2017 |
+
+As of January 2027. [The full comparison](https://mertgundoganx.github.io/Papira/comparison.html) has sources and says when another library is the
+better choice. Guides for moving: [from MigraDoc and PDFsharp](https://mertgundoganx.github.io/Papira/migrating-from-migradoc.html), [from
+QuestPDF](https://mertgundoganx.github.io/Papira/migrating-from-questpdf.html), [from PuppeteerSharp](https://mertgundoganx.github.io/Papira/migrating-from-puppeteersharp.html).
 
 ## 📚 Contents
 
@@ -97,6 +116,8 @@ dotnet add package Papira
 
 ```csharp
 using Papira;
+
+var items = new[] { (Name: "Notebook", Price: 12.50m), (Name: "Pen", Price: 1.20m) };
 
 Document.Create(document => document.Page(page =>
 {
@@ -461,7 +482,12 @@ the last. The file comes out the same, byte for byte, whichever picture finishes
 
 ### 🔬 How close it is to a browser
 
-Every layout above was compared with what Chrome prints from the same markup, word by word. On a report
+[A tool in the repository](https://github.com/mertgundoganx/Papira/blob/main/tools/chrome-parity/README.md) prints eight templates with Chrome and with Papira and
+measures how far apart the words stand; its [results](https://github.com/mertgundoganx/Papira/blob/main/tools/chrome-parity/RESULTS.md) name the differences that are left.
+The largest is a table beside a taller one in a grid or a flexible box: Chrome stretches it to the same height and
+Papira does not.
+
+While it was written, every layout above was also compared with what Chrome prints, word by word. On a report
 of a kind templates are written as — a header laid out with flexible boxes, a seven-column grid, a
 picture with seventy-two points marked on it, inline boxes, and a table of fifty rows — the words stand
 a tenth of a point apart across the page and a third of a point down it. The widest a word stood from
@@ -711,7 +737,7 @@ FontManager.RegisterFontWithCustomName("Brand", stream);
 container.Text("Hello").FontFamily("Inter").SemiBold();
 ```
 
-Font families are looked up in this order: fonts you registered, then fonts installed on the machine, then the default Lato. System fonts are indexed once, the first time they're needed. If a family has no bold or italic face, Papira simulates it.
+Font families are looked up in this order: fonts you registered, then fonts installed on the machine, then the default Lato. In markup, the families of a `font-family` list are tried in turn before Lato is; to have the same font on every machine, give Papira the font rather than relying on an installed one, or set `FontManager.UseSystemFonts = false`. System fonts are indexed once, the first time they're needed. If a family has no bold or italic face, Papira simulates it.
 
 Web fonts are read as they are: a `.woff` or `.woff2` file is unpacked once, when it is registered, into the
 font it was made from — the rewritten outlines and metrics of WOFF2 and its collections included.
@@ -897,7 +923,7 @@ archivable or accessible. When you already have HTML templates and would rather 
 them — pieces of a page laid out among your own elements, or whole documents with a print style sheet,
 running headers and "page 3 of 7" in the margins. When you need a licence with no conditions attached.
 
-Coming from PuppeteerSharp or another headless Chrome? See [Moving from PuppeteerSharp](docs/migrating-from-puppeteersharp.md)
+Coming from PuppeteerSharp or another headless Chrome? See [Moving from PuppeteerSharp](https://mertgundoganx.github.io/Papira/migrating-from-puppeteersharp.html)
 for each option and what to check in your templates.
 
 **Look elsewhere when** you need to read, edit or merge PDFs that already exist — Papira only writes
@@ -934,17 +960,16 @@ runs against every later 1.x release: the public API only grows, and every packa
 
 - **Minor releases** (1.6, 1.7, …) bring new features. They are planned about twice a year, so you can
   update on a schedule rather than chasing one.
-- **Patch releases** (1.6.1, …) come between them only for a security fix or a regression — something
-  that worked in an earlier release and stopped. They never add API or change how a document is laid out
-  beyond the fix.
-- **Security fixes** go to the latest release; see [SECURITY.md](SECURITY.md).
+- **Patch releases** (1.6.1, …) come between them only to fix something: a security problem, a regression
+  or a bug. They never add API or change how a document is laid out beyond the fix.
+- **Security fixes** go to the latest release; see [SECURITY.md](https://github.com/mertgundoganx/Papira/blob/main/SECURITY.md).
 - **Target frameworks** follow Microsoft's support: Papira builds for the long-term-support releases of
   .NET still supported when it is published, and is tested on the current release as well. A framework is
   dropped only in a minor release, and announced in the release before it. .NET 8 left Microsoft's support
   in November 2026; 1.6 still targets it, and the next minor release will not.
 - **Output.** A minor release may move HTML layout closer to what Chrome prints, which is what most of its
   fixes are. A document built with the fluent API comes out laid out the same unless a bug is fixed, and
-  the [changelog](CHANGELOG.md) names every change of that kind.
+  the [changelog](https://github.com/mertgundoganx/Papira/blob/main/CHANGELOG.md) names every change of that kind.
 
 ## 🤝 Contributing
 
