@@ -25,6 +25,9 @@ internal sealed class HtmlStyle
 
     public string? Family { get; set; }
 
+    /// <summary>The families named after <see cref="Family"/>, tried in order where it is not found.</summary>
+    public string[]? Substitutes { get; set; }
+
     public FontWeight? Weight { get; set; }
 
     public bool? Italic { get; set; }
@@ -180,6 +183,7 @@ internal sealed class HtmlStyle
             ScreenMetrics = true,
             Size = FontSizeSet && float.IsFinite(FontSize) && FontSize > 0 ? FontSize : null,
             Family = Family,
+            Substitutes = Substitutes,
             Weight = Weight,
             IsItalic = Italic,
             IsUnderline = Underline,
@@ -812,21 +816,44 @@ internal static class HtmlValues
         _ => null,
     };
 
-    /// <summary>The first family of a font-family list that is not a generic name.</summary>
-    public static string? Family(string text)
+    /// <summary>
+    /// The families a font-family list names, in the order they are to be tried, or null where it names none.
+    /// A generic name after them ends the list, since a browser always has a font for it; Papira's is the
+    /// default font, which text is set in where none of the families is found. A generic name ahead of them
+    /// is passed over, so that the font the author asked for by name is the one used. Monospaced text is set
+    /// in Courier New.
+    /// </summary>
+    public static string[]? Families(string text)
     {
+        List<string>? families = null;
         foreach (var part in text.Split(','))
         {
             var family = part.Trim().Trim('"', '\'');
             if (family.Length == 0)
                 continue;
 
-            if (family is "serif" or "sans-serif" or "cursive" or "fantasy" or "system-ui" or "ui-sans-serif" or "ui-serif")
-                continue;
+            if (family is "monospace" or "ui-monospace")
+            {
+                (families ??= []).Add("Courier New");
+                break;
+            }
 
-            return family is "monospace" or "ui-monospace" ? "Courier New" : family;
+            if (family is "serif" or "sans-serif" or "cursive" or "fantasy" or "system-ui" or "ui-sans-serif" or "ui-serif")
+            {
+                if (families != null)
+                    break;
+
+                continue;
+            }
+
+            (families ??= []).Add(family);
+            if (families.Count == MaxFamilies)
+                break;
         }
 
-        return null;
+        return families?.ToArray();
     }
+
+    /// <summary>How many families of a list are tried. Style sheets name up to a dozen.</summary>
+    private const int MaxFamilies = 32;
 }

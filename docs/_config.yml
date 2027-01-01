@@ -1,0 +1,25 @@
+title: Papira
+description: PDF generation for .NET, from C# or from HTML templates, without a browser. MIT licensed.
+url: https://mertgundoganx.github.io
+baseurl: /Papira
+markdown: kramdown
+kramdown:
+  input: GFM
+plugins:
+  - jekyll-relative-links
+  - jekyll-sitemap
+relative_links:
+  enabled: true
+  collections: false
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: default
+nav:
+  - { title: Start, url: / }
+  - { title: HTML to PDF, url: /html-to-pdf.html }
+  - { title: Comparison, url: /comparison.html }
+  - { title: From MigraDoc, url: /migrating-from-migradoc.html }
+  - { title: From QuestPDF, url: /migrating-from-questpdf.html }
+  - { title: From PuppeteerSharp, url: /migrating-from-puppeteersharp.html }

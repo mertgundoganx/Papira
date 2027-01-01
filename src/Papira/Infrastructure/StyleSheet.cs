@@ -1199,7 +1199,73 @@ internal sealed class StyleSheet
     private static void Write(Dictionary<string, string> into, KeyValuePair<string, string>[] declarations)
     {
         foreach (var (name, value) in declarations)
-            into[name] = value;
+            Write(into, name, value);
+    }
+
+    /// <summary>
+    /// Writes a declaration over those of weaker rules. A shorthand sets every property it stands for, so
+    /// what they said of one side is gone: after <c>border-bottom: 1px solid</c>, a later <c>border: none</c>
+    /// leaves no line below either.
+    /// </summary>
+    internal static void Write(Dictionary<string, string> into, string name, string value)
+    {
+        if (name is "margin" or "padding" or "border" or "border-top" or "border-right" or "border-bottom" or "border-left" or
+            "border-width" or "border-style" or "border-color" or "border-radius")
+        {
+            var replaces = false;
+            foreach (var earlier in into.Keys)
+            {
+                if (Replaces(name, earlier))
+                {
+                    replaces = true;
+                    break;
+                }
+            }
+
+            if (replaces)
+            {
+                // The order the properties were written in counts where logical ones are settled, and a
+                // dictionary gives the place of a removed entry to the next one added, so it is filled anew.
+                var kept = new KeyValuePair<string, string>[into.Count];
+                var count = 0;
+                foreach (var entry in into)
+                {
+                    if (entry.Key != name && !Replaces(name, entry.Key))
+                        kept[count++] = entry;
+                }
+
+                into.Clear();
+                foreach (var entry in kept.AsSpan(0, count))
+                    into.Add(entry.Key, entry.Value);
+            }
+        }
+
+        into[name] = value;
+    }
+
+    /// <summary>Whether a shorthand sets a property, and so takes the place of what was said of it before.</summary>
+    private static bool Replaces(string shorthand, string property)
+    {
+        if (property.Length <= shorthand.Length && shorthand is not ("border-width" or "border-style" or "border-color" or "border-radius"))
+            return false;
+
+        if (shorthand is "margin" or "padding")
+            return property[shorthand.Length] == '-' && property.StartsWith(shorthand, StringComparison.Ordinal);
+
+        if (property == shorthand || !property.StartsWith("border-", StringComparison.Ordinal) ||
+            property.StartsWith("border-image", StringComparison.Ordinal))
+            return false;
+
+        var radius = property.EndsWith("-radius", StringComparison.Ordinal);
+        return shorthand switch
+        {
+            "border" => !radius && property is not ("border-collapse" or "border-spacing"),
+            "border-radius" => radius,
+            "border-width" => property.EndsWith("-width", StringComparison.Ordinal),
+            "border-style" => property.EndsWith("-style", StringComparison.Ordinal),
+            "border-color" => property.EndsWith("-color", StringComparison.Ordinal),
+            _ => !radius && property[shorthand.Length] == '-' && property.StartsWith(shorthand, StringComparison.Ordinal),
+        };
     }
 
     /// <summary>

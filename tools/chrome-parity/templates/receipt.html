@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Receipt</title>
+<!-- fonts -->
+<style>
+@page { size: 80mm 170mm; margin: 5mm; }
+body { font-family: Lato; font-size: 9pt; line-height: 1.35; margin: 0; }
+.c { text-align: center; }
+h1 { font-size: 14pt; margin: 0; }
+hr { border: 0; border-top: 1px dashed #000; margin: 8px 0; }
+.line { display: flex; }
+.line .d { flex: 1; padding-right: 8px; }
+.line .q { width: 24px; }
+.sub { font-size: 7.5pt; color: #555; margin-left: 24px; }
+.total { display: flex; justify-content: space-between; font-size: 13pt; font-weight: bold; }
+table { width: 100%; font-size: 7.5pt; border-spacing: 0; }
+td, th { padding: 1px 0; text-align: right; } td:first-child, th:first-child { text-align: left; }
+</style>
+</head>
+<body>
+<div class="c"><h1>Corner Bakery</h1>3 Invented Square, Testville<br>Tel. 555 0100<br>Not a real shop</div>
+<hr>
+<div>Receipt 000318 &nbsp; Till 2<br>14 April 2026, 08:42</div>
+<hr>
+<div class="line"><span class="q">2</span><span class="d">Flat white</span><span>6.80</span></div><div class="sub">2 x 3.40</div>
+<div class="line"><span class="q">1</span><span class="d">Cinnamon bun</span><span>2.95</span></div>
+<div class="line"><span class="q">1</span><span class="d">Sourdough loaf, large, sliced</span><span>5.20</span></div>
+<div class="line"><span class="q">2</span><span class="d">Orange juice 0.3 l</span><span>6.20</span></div><div class="sub">2 x 3.10</div>
+<div class="line"><span class="q">1</span><span class="d">Cheese sandwich, toasted</span><span>6.50</span></div>
+<hr>
+<div class="total"><span>Total EUR</span><span>27.65</span></div>
+<div class="line"><span class="d">Card, contactless</span><span>27.65</span></div>
+<hr>
+<table><tr><th>VAT</th><th>Net</th><th>Tax</th><th>Gross</th></tr><tr><td>A 7%</td><td>25.84</td><td>1.81</td><td>27.65</td></tr></table>
+<hr>
+<p class="c">Thank you for your visit.<br>Bread from yesterday is half price<br>until ten o’clock.</p>
+</body>
+</html>

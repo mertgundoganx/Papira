@@ -1981,9 +1981,9 @@ internal sealed partial class HtmlComposer(HtmlOptions options)
         {
             // "initial" goes back to the family the document started from where no other was given.
             if (family == InitialFamily)
-                style.Family = null;
-            else if (HtmlValues.Family(family) is { } resolved)
-                style.Family = resolved;
+                (style.Family, style.Substitutes) = (null, null);
+            else if (HtmlValues.Families(family) is { } families)
+                (style.Family, style.Substitutes) = (families[0], families.Length > 1 ? families[1..] : null);
         }
 
         if (declarations.TryGetValue("font-weight", out var weight) && HtmlValues.Weight(weight) is { } parsed)

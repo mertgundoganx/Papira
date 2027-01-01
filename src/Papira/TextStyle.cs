@@ -69,6 +69,12 @@ internal readonly record struct TextShadow(float X, float Y, Color Color, float 
 public sealed record TextStyle
 {
     internal string? Family { get; init; }
+
+    /// <summary>
+    /// Families that stand in for <see cref="Family"/>, in order, where it is not found, as the rest of a
+    /// <c>font-family</c> list does. They belong to the family and are inherited together with it.
+    /// </summary>
+    internal IReadOnlyList<string>? Substitutes { get; init; }
     internal IReadOnlyList<string>? FallbackFamilies { get; init; }
     internal float? Size { get; init; }
     internal FontWeight? Weight { get; init; }
@@ -152,7 +158,7 @@ public sealed record TextStyle
     /// then from <see cref="FontManager.FallbackFontFamilies"/> and finally from any other registered font.
     /// </summary>
     public TextStyle FontFamily(string family, params string[] fallbacks) =>
-        this with { Family = family, FallbackFamilies = fallbacks.Length > 0 ? fallbacks.ToArray() : FallbackFamilies };
+        this with { Family = family, Substitutes = null, FallbackFamilies = fallbacks.Length > 0 ? fallbacks.ToArray() : FallbackFamilies };
     public TextStyle FontSize(float size) => this with { Size = float.IsFinite(size) && size > 0 ? size : throw new ArgumentOutOfRangeException(nameof(size), size, "A font size is a finite number of points greater than zero.") };
     public TextStyle FontWeight(FontWeight weight) => this with { Weight = weight };
     public TextStyle Thin() => FontWeight(Papira.FontWeight.Thin);
@@ -248,6 +254,7 @@ public sealed record TextStyle
         return new TextStyle
         {
             Family = Family ?? parent.Family,
+            Substitutes = Family != null ? Substitutes : parent.Substitutes,
             FallbackFamilies = FallbackFamilies ?? parent.FallbackFamilies,
             Size = Size ?? parent.Size,
             Weight = Weight ?? parent.Weight,

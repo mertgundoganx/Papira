@@ -175,12 +175,25 @@ public static class FontManager
     /// <summary>
     /// The face a style is drawn with. The fonts of the markup the text belongs to come first, then those of
     /// the document, and only then the registered and installed ones, which substitute the default font for
-    /// a family none of them has.
+    /// a family none of them has. Where the style names families to stand in for its own, they are looked
+    /// for in turn before that.
     /// </summary>
     internal static ResolvedFont Resolve(TextStyle style)
     {
         var weight = style.Weight ?? FontWeight.Normal;
         var italic = style.IsItalic ?? false;
+        if (style is { Family: { } family, Substitutes: { } substitutes })
+        {
+            if (TryResolveFamily(style, family, weight, italic, out var found))
+                return found;
+
+            foreach (var substitute in substitutes)
+            {
+                if (TryResolveFamily(style, substitute, weight, italic, out found))
+                    return found;
+            }
+        }
+
         return TryResolveScoped(style, style.Family ?? DefaultFontFamily, weight, italic, out var scoped)
             ? scoped
             : Resolve(style.Family, weight, italic);
@@ -201,15 +214,16 @@ public static class FontManager
     }
 
     /// <summary>
-    /// Fallback families for a style, in priority order: the style's own fallbacks, the global fallbacks,
-    /// the families of its markup and of its document, then every other registered family, and the bundled
+    /// Fallback families for a style, in priority order: the families that stand in for its own, the style's
+    /// own fallbacks, the global fallbacks, the families of its markup and of its document, then every other registered family, and the bundled
     /// symbols last. The style's primary family is excluded.
     /// </summary>
     internal static IEnumerable<string> FallbackCandidates(TextStyle style)
     {
         var primary = style.Family ?? DefaultFontFamily;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { primary };
-        var ordered = (style.FallbackFamilies ?? [])
+        var ordered = (style.Substitutes ?? [])
+            .Concat(style.FallbackFamilies ?? [])
             .Concat(FallbackFontFamilies)
             .Concat(style.MarkupFonts?.Families ?? [])
             .Concat(style.DocumentFonts?.Families ?? [])

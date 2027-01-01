@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Payslip</title>
+<!-- fonts -->
+<style>
+@page { size: A4; margin: 15mm; }
+* { box-sizing: border-box; }
+body { font: 9.5pt/1.35 Lato; margin: 0; color: #2b2b2b; }
+.slip { border: 1px solid #999; padding: 18px; }
+.head { display: grid; grid-template-columns: 1fr auto; align-items: end; border-bottom: 1px solid #999; padding-bottom: 10px; }
+.head h1 { font-size: 16pt; margin: 0; }
+dl { display: grid; grid-template-columns: max-content 1fr max-content 1fr; gap: 4px 14px; margin: 14px 0; }
+dt { color: #6a6a6a; }
+dd { margin: 0; font-weight: bold; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+table { width: 100%; border-collapse: collapse; }
+caption { text-align: left; font-weight: bold; padding: 6px 0; color: #7a3b00; }
+th { font-weight: normal; text-align: left; padding: 4px 0; border-bottom: 1px dotted #aaa; }
+td { text-align: right; padding: 4px 0; border-bottom: 1px dotted #aaa; }
+tr.sum th, tr.sum td { font-weight: bold; border-bottom: 0; border-top: 1px solid #555; }
+.net { margin-top: 18px; display: flex; justify-content: space-between; align-items: center; background: #7a3b00; color: #fff; padding: 10px 14px; font-size: 13pt; }
+.small { font-size: 8pt; color: #6a6a6a; margin: 12px 0 0; }
+</style>
+</head>
+<body>
+<div class="slip">
+<div class="head"><h1>Placeholder Works Ltd</h1><div>Payslip for March 2026</div></div>
+<dl>
+<dt>Employee</dt><dd>Sam Specimen</dd><dt>Payroll number</dt><dd>000-417</dd>
+<dt>Department</dt><dd>Warehouse and dispatch</dd><dt>Tax reference</dt><dd>TEST/0000</dd>
+<dt>Pay date</dt><dd>27 March 2026</dd><dt>Payment method</dt><dd>Bank transfer</dd>
+</dl>
+<div class="cols">
+<table><caption>Earnings</caption><tr><th>Basic salary</th><td>2,640.00</td></tr><tr><th>Overtime, 6.5 hours at 1.5</th><td>148.36</td></tr><tr><th>Night shift allowance</th><td>92.00</td></tr><tr><th>Travel</th><td>45.00</td></tr><tr class="sum"><th>Gross pay</th><td>2,925.36</td></tr></table>
+<table><caption>Deductions</caption><tr><th>Income tax</th><td>355.47</td></tr><tr><th>Social insurance</th><td>164.21</td></tr><tr><th>Pension, 5%</th><td>132.00</td></tr><tr><th>Season ticket loan</th><td>60.00</td></tr><tr><th>Staff association</th><td>4.50</td></tr><tr class="sum"><th>Total deductions</th><td>716.18</td></tr></table>
+</div>
+<div class="net"><span>Net pay</span><strong>EUR 2,209.18</strong></div>
+<div class="cols">
+<table><caption>Year to date</caption><tr><th>Gross pay</th><td>8,511.08</td></tr><tr><th>Income tax</th><td>1,021.66</td></tr><tr><th>Pension</th><td>396.00</td></tr></table>
+<table><caption>Leave</caption><tr><th>Entitlement</th><td>25 days</td></tr><tr><th>Taken</th><td>6 days</td></tr><tr><th>Remaining</th><td>19 days</td></tr></table>
+</div>
+<p class="small">This is a made-up payslip for a made-up person. If something looks wrong, contact payroll@example.com before the fifth of the following month; corrections are paid with the next salary.</p>
+</div>
+</body>
+</html>
