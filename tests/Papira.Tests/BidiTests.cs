@@ -198,49 +198,101 @@ public class BidiTests
         Assert.Equal(expectedOrder, string.Join(' ', visual[..count]));
     }
 
-    [Fact]
-    public void The_conformance_files_of_the_unicode_database_pass()
+    // Set PAPIRA_UCD to a directory holding BidiTest.txt and BidiCharacterTest.txt (from
+    // https://www.unicode.org/Public/18.0.0/ucd/) to run the whole conformance suite, as CI does.
+    private static IEnumerable<string> ConformanceFile(string name)
     {
-        // Set PAPIRA_UCD to a directory holding BidiCharacterTest.txt and BidiTest.txt (from
-        // https://www.unicode.org/Public/UCD/latest/ucd/) to run the whole conformance suite.
         var directory = Environment.GetEnvironmentVariable("PAPIRA_UCD");
-        if (string.IsNullOrEmpty(directory) || !File.Exists(Path.Combine(directory, "BidiCharacterTest.txt")))
-            return;
+        Assert.SkipWhen(string.IsNullOrEmpty(directory), "PAPIRA_UCD does not name a folder with the files of the Unicode Character Database.");
+        return File.ReadLines(Path.Combine(directory!, name)).Select(line => line.Split('#')[0].Trim()).Where(line => line.Length > 0);
+    }
 
+    [Fact]
+    public void The_character_conformance_file_of_the_unicode_database_passes()
+    {
         var failures = 0;
         var cases = 0;
-        foreach (var raw in File.ReadLines(Path.Combine(directory, "BidiCharacterTest.txt")))
+        foreach (var line in ConformanceFile("BidiCharacterTest.txt"))
         {
-            var line = raw.Split('#')[0].Trim();
-            if (line.Length == 0)
-                continue;
-
             var fields = line.Split(';');
             var text = fields[0].Split(' ').Select(value => int.Parse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToArray();
             var direction = fields[1] switch { "0" => TextDirection.LeftToRight, "1" => TextDirection.RightToLeft, _ => TextDirection.Auto };
-            var expectedLevels = fields[3].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-
             var levels = new byte[text.Length];
             var paragraph = Bidi.Resolve(text, direction, levels);
-            var visual = new int[text.Length];
-            var count = Bidi.Reorder(text, levels, paragraph, visual);
-
-            var ok = paragraph == byte.Parse(fields[2], CultureInfo.InvariantCulture);
-            for (var i = 0; i < expectedLevels.Length && ok; i++)
-            {
-                if (expectedLevels[i] != "x")
-                    ok = byte.Parse(expectedLevels[i], CultureInfo.InvariantCulture) == levels[i];
-            }
-
-            var order = visual[..count].Where(index => expectedLevels[index] != "x");
-            ok &= string.Join(' ', order) == string.Join(' ', fields[4].Split(' ', StringSplitOptions.RemoveEmptyEntries));
 
             cases++;
-            if (!ok)
+            if (paragraph != byte.Parse(fields[2], CultureInfo.InvariantCulture) || !Matches(text, levels, paragraph, Words(fields[3]), Words(fields[4])))
                 failures++;
         }
 
         Assert.Equal(0, failures);
-        Assert.True(cases > 90_000, $"expected the whole file, read {cases} cases");
+        Assert.Equal(91_707, cases);
+    }
+
+    [Fact]
+    public void The_class_conformance_file_of_the_unicode_database_passes()
+    {
+        // The file names classes rather than characters; any character of a class stands for it.
+        var characters = new Dictionary<string, int>
+        {
+            ["L"] = 'a', ["R"] = 0x05D0, ["AL"] = 0x0627, ["EN"] = '1', ["ES"] = '+', ["ET"] = '$', ["AN"] = 0x0661,
+            ["CS"] = ',', ["NSM"] = 0x0300, ["BN"] = 0x00AD, ["B"] = 0x2029, ["S"] = '\t', ["WS"] = ' ', ["ON"] = '!',
+            ["LRE"] = 0x202A, ["RLE"] = 0x202B, ["PDF"] = 0x202C, ["LRO"] = 0x202D, ["RLO"] = 0x202E,
+            ["LRI"] = 0x2066, ["RLI"] = 0x2067, ["FSI"] = 0x2068, ["PDI"] = 0x2069,
+        };
+
+        TextDirection[] directions = [TextDirection.Auto, TextDirection.LeftToRight, TextDirection.RightToLeft];
+        string[] expectedLevels = [];
+        string[] expectedOrder = [];
+        var failures = 0;
+        var cases = 0;
+        foreach (var line in ConformanceFile("BidiTest.txt"))
+        {
+            if (line.StartsWith('@'))
+            {
+                if (line.StartsWith("@Levels:", StringComparison.Ordinal))
+                    expectedLevels = Words(line["@Levels:".Length..]);
+                else if (line.StartsWith("@Reorder:", StringComparison.Ordinal))
+                    expectedOrder = Words(line["@Reorder:".Length..]);
+
+                continue;
+            }
+
+            var fields = line.Split(';');
+            var text = Words(fields[0]).Select(name => characters[name]).ToArray();
+            var wanted = int.Parse(fields[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            for (var i = 0; i < directions.Length; i++)
+            {
+                if ((wanted & (1 << i)) == 0)
+                    continue;
+
+                var levels = new byte[text.Length];
+                var paragraph = Bidi.Resolve(text, directions[i], levels);
+
+                cases++;
+                if (!Matches(text, levels, paragraph, expectedLevels, expectedOrder))
+                    failures++;
+            }
+        }
+
+        Assert.Equal(0, failures);
+        Assert.Equal(770_241, cases);
+    }
+
+    private static string[] Words(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>Whether the levels and the order are those expected; a character whose level is "x" is removed and not compared.</summary>
+    private static bool Matches(int[] text, byte[] levels, byte paragraph, string[] expectedLevels, string[] expectedOrder)
+    {
+        var visual = new int[text.Length];
+        var count = Bidi.Reorder(text, levels, paragraph, visual);
+        for (var i = 0; i < expectedLevels.Length; i++)
+        {
+            if (expectedLevels[i] != "x" && byte.Parse(expectedLevels[i], CultureInfo.InvariantCulture) != levels[i])
+                return false;
+        }
+
+        return visual[..count].Where(index => expectedLevels[index] != "x")
+            .Select(index => index.ToString(CultureInfo.InvariantCulture)).SequenceEqual(expectedOrder);
     }
 }
