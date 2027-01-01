@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Invoice EX-2041</title>
+<!-- fonts -->
+<style>
+@page { size: A4; margin: 18mm 16mm; }
+body { font-family: Lato; font-size: 10pt; line-height: 1.4; color: #222; margin: 0; }
+header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #1f4e79; padding-bottom: 14px; }
+h1 { font-size: 24pt; margin: 0; color: #1f4e79; }
+.muted { color: #777; font-size: 9pt; }
+.parties { display: flex; gap: 40px; margin: 22px 0; }
+.parties > div { flex: 1; }
+.parties h2 { font-size: 9pt; text-transform: uppercase; letter-spacing: 0.5px; color: #777; margin: 0 0 4px; }
+table { width: 100%; border-collapse: collapse; }
+th { background: #1f4e79; color: white; text-align: left; padding: 7px 8px; font-size: 9pt; }
+td { padding: 7px 8px; border-bottom: 1px solid #ddd; vertical-align: top; }
+.n { text-align: right; white-space: nowrap; }
+.totals { width: 45%; margin: 16px 0 0 auto; }
+.totals td { border: none; padding: 4px 8px; }
+.totals .due td { border-top: 2px solid #1f4e79; font-weight: bold; font-size: 12pt; }
+.note { margin-top: 28px; padding: 12px 14px; background: #f3f6fa; border-left: 4px solid #1f4e79; }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Invoice</h1><div class="muted">No. EX-2041</div></div>
+  <div class="n"><strong>Example Fittings Ltd</strong><br>1 Sample Street<br>Exampleton EX1 0AA<br>billing@example.com</div>
+</header>
+<section class="parties">
+  <div><h2>Billed to</h2>Placeholder Archive<br>Attn. Jane Sample<br>22 Fictional Road<br>Testville TE5 7ST</div>
+  <div><h2>Delivered to</h2>Placeholder Archive, East Wing<br>Loading bay 3<br>24 Fictional Road<br>Testville TE5 7ST</div>
+  <div><h2>Details</h2>Issued: 12 March 2026<br>Due: 11 April 2026<br>Order: PO-00817<br>Terms: 30 days net</div>
+</section>
+<table>
+<thead><tr><th>#</th><th>Description</th><th class="n">Qty</th><th class="n">Unit price</th><th class="n">Amount</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><strong>Site survey</strong><br><span class="muted">Two visits, measurements and photographs of the east wing</span></td><td class="n">2</td><td class="n">420.00</td><td class="n">840.00</td></tr>
+<tr><td>2</td><td><strong>Steel shelving, 180 cm</strong><br><span class="muted">Galvanised, five shelves, load 150 kg per shelf</span></td><td class="n">24</td><td class="n">86.50</td><td class="n">2,076.00</td></tr>
+<tr><td>3</td><td><strong>Wall brackets</strong><br><span class="muted">Pair, with fixings for brick and concrete</span></td><td class="n">48</td><td class="n">7.25</td><td class="n">348.00</td></tr>
+<tr><td>4</td><td><strong>Delivery</strong><br><span class="muted">Tail-lift lorry, morning slot</span></td><td class="n">1</td><td class="n">145.00</td><td class="n">145.00</td></tr>
+<tr><td>5</td><td><strong>Assembly and fitting</strong><br><span class="muted">Two fitters, including removal of packaging</span></td><td class="n">16</td><td class="n">48.00</td><td class="n">768.00</td></tr>
+<tr><td>6</td><td><strong>Safety inspection</strong><br><span class="muted">Load test and written report after fitting</span></td><td class="n">1</td><td class="n">310.00</td><td class="n">310.00</td></tr>
+</tbody>
+</table>
+<table class="totals">
+<tr><td>Subtotal</td><td class="n">4,487.00</td></tr>
+<tr><td>VAT 20%</td><td class="n">897.40</td></tr>
+<tr class="due"><td>Total due (EUR)</td><td class="n">5,384.40</td></tr>
+</table>
+<p class="note"><strong>Payment.</strong> Please pay by bank transfer to account 0000 0000 0000, Example Bank, and quote the invoice number. Goods remain the property of Example Fittings Ltd until they have been paid for in full. Questions about this invoice are answered on weekdays between 9:00 and 17:00.</p>
+</body>
+</html>

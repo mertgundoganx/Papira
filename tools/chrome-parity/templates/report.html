@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quarterly report</title>
+<!-- fonts -->
+<style>
+@page { size: A4; margin: 17mm 15mm; }
+body { font-family: Lato; font-size: 10.5pt; line-height: 1.5; margin: 0; color: #24292f; }
+h1 { font-size: 22pt; line-height: 1.2; margin: 0 0 4px; }
+h2 { font-size: 14pt; margin: 24px 0 8px; break-after: avoid; }
+p { margin: 0 0 10px; }
+.lead { color: #57606a; font-size: 12pt; }
+.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 18px 0; }
+.card { border: 1px solid #d0d7de; border-radius: 8px; padding: 10px 12px; }
+.k { font-size: 8.5pt; color: #57606a; }
+.v { font-size: 17pt; font-weight: bold; line-height: 1.3; }
+.d { font-size: 8pt; color: #1a7f37; }
+.split { display: grid; grid-template-columns: 2fr 1fr; grid-template-areas: "main side"; column-gap: 24px; }
+.main { grid-area: main; } .side { grid-area: side; background: #f6f8fa; padding: 12px 14px; font-size: 9pt; }
+.side h3 { margin: 0 0 6px; font-size: 10pt; } .side ul { margin: 0; padding-left: 16px; }
+.bar { display: flex; align-items: center; gap: 10px; margin: 5px 0; font-size: 9pt; }
+.lab { width: 60px; } .track { flex: 1; background: #eaeef2; height: 12px; } .fill { display: block; height: 12px; background: #0969da; } .val { width: 36px; text-align: right; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; } .tags span { background: #ddf4ff; color: #0550ae; border-radius: 10px; padding: 2px 10px; font-size: 8.5pt; }
+ol li { margin-bottom: 6px; }
+blockquote { margin: 14px 0; padding: 4px 16px; border-left: 4px solid #d0d7de; color: #57606a; font-style: italic; }
+</style>
+</head>
+<body>
+<h1>Quarterly report, Q1 2026</h1>
+<p class="lead">Demo Outfitters, a company that does not exist, sold more and returned less.</p>
+<div class="cards">
+<div class="card"><div class="k">Orders</div><div class="v">12,480</div><div class="d">+8.1% on last quarter</div></div>
+<div class="card"><div class="k">Revenue</div><div class="v">€1.94m</div><div class="d">+5.6% on last quarter</div></div>
+<div class="card"><div class="k">Returns</div><div class="v">3.2%</div><div class="d">-0.4 points</div></div>
+<div class="card"><div class="k">Avg. delivery</div><div class="v">1.9 days</div><div class="d">unchanged</div></div>
+</div>
+<div class="split">
+<div class="main">
+<h2 style="margin-top:0">Summary</h2>
+<p>Orders rose in every region except the east, where two shops were closed for rebuilding in February. Online orders made up just over half of the total for the first time, and the average basket was slightly smaller than a year ago.</p>
+<p>Delivery times did not change, although volume did. The new sorting line in the <em>Testville</em> depot went into service on 9 March, so most of its effect falls in the next quarter.</p>
+</div>
+<div class="side"><h3>In brief</h3><ul><li>Two new shops in the north</li><li>Sorting line in service</li><li>Return label printed at home, not packed with the order</li><li>Customer survey: 4.4 of 5</li></ul></div>
+</div>
+<h2>Target reached by region</h2>
+<div class="bar"><span class="lab">North</span><span class="track"><span class="fill" style="width:82%"></span></span><span class="val">82%</span></div>
+<div class="bar"><span class="lab">South</span><span class="track"><span class="fill" style="width:64%"></span></span><span class="val">64%</span></div>
+<div class="bar"><span class="lab">East</span><span class="track"><span class="fill" style="width:47%"></span></span><span class="val">47%</span></div>
+<div class="bar"><span class="lab">West</span><span class="track"><span class="fill" style="width:71%"></span></span><span class="val">71%</span></div>
+<div class="bar"><span class="lab">Online</span><span class="track"><span class="fill" style="width:93%"></span></span><span class="val">93%</span></div>
+
+<h2>What we changed</h2>
+<ol>
+<li><strong>Sizes.</strong> Measurements are given in centimetres beside the size name. Returns with the reason “does not fit” fell from 41% to 33% of all returns.</li>
+<li><strong>Packaging.</strong> One box in three was larger than it needed to be. Three new box sizes replaced the two largest, which saves roughly 11 tonnes of cardboard a year.</li>
+<li><strong>Support.</strong> Questions about an order are answered by the depot that packed it. The median answer now takes 2 hours and 10 minutes, down from almost a day.</li>
+</ol>
+<blockquote>“The parcel arrived before I had finished deciding where to put the shelf.” A customer in an invented survey</blockquote>
+<h2>Topics for the next quarter</h2>
+<div class="tags"><span>Spring range</span><span>East shops reopening</span><span>Second sorting line</span><span>Loyalty scheme</span><span>Supplier audit</span><span>Energy use in shops</span><span>Click and collect</span><span>Winter stock clearance</span></div>
+<h2>Outlook</h2>
+<p>We expect orders to grow by four to six percent in the second quarter. The largest uncertainty is the reopening of the two shops in the east: the builder’s plan leaves nine days in hand, and a late delivery of flooring would use up most of them. Costs for paper and transport are agreed until September.</p>
+<p>The board will decide in May whether to order the second sorting line. It would cost €380,000 and, at the volume of this quarter, pay for itself in a little under three years. If orders grow as expected, that becomes two years and two months.</p>
+</body>
+</html>
