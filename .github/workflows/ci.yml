@@ -42,8 +42,26 @@ jobs:
       - name: Build
         run: dotnet build -c Release --no-restore
 
+      # The conformance files of the Unicode Character Database, for the version the tables were made from.
+      - name: Fetch the Unicode bidirectional tests
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          mkdir -p "$RUNNER_TEMP/ucd" && cd "$RUNNER_TEMP/ucd"
+          for f in BidiTest BidiCharacterTest; do
+            curl -sSf --retry 3 -O "https://www.unicode.org/Public/18.0.0/ucd/$f.txt"
+          done
+          sha256sum -c - <<'SUMS'
+          9af2f882a4ab50912e388f069a673b94eacd82fa6d07d20a3ff7f3c759e905aa  BidiTest.txt
+          045b24d2c8ab066951bd32fe8c6b4de34647f72b5b1c7df0265f24ab53573e01  BidiCharacterTest.txt
+          SUMS
+          echo "PAPIRA_UCD=$RUNNER_TEMP/ucd" >> "$GITHUB_ENV"
+
       - name: Test
         run: dotnet test -c Release --no-build --max-parallel-test-modules 1 --hangdump --hangdump-timeout 5m
+
+      - name: Compile the examples in the documentation
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 tools/check-doc-snippets.py
 
   test-container:
     name: Test in container without fonts

@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stock list</title>
+<!-- fonts -->
+<style>
+@page { size: A4; margin: 16mm 14mm 18mm; @top-right { content: "Stock list, fictional depot"; font: 8pt Lato; } @bottom-center { content: counter(page) " / " counter(pages); font: 8pt Lato; } }
+body { font-family: Lato; font-size: 9pt; line-height: 1.3; margin: 0; }
+h1 { font-size: 17pt; margin: 0 0 4px; }
+p { margin: 0 0 12px; color: #555; }
+table { width: 100%; border-collapse: collapse; }
+th, td { border: 1px solid #bbb; padding: 4px 6px; text-align: left; vertical-align: middle; }
+thead th { background: #333; color: #fff; }
+tfoot td { background: #eee; font-size: 8pt; }
+tr { break-inside: avoid; }
+tr.g th { background: #dfe7ef; break-after: avoid; }
+.n { text-align: right; }
+</style>
+</head>
+<body>
+<h1>Stock list</h1>
+<p>Testville depot, counted on 31 March 2026. Quantities are pieces unless the description says otherwise.</p>
+<table>
+<thead><tr><th>Item</th><th>Description</th><th>Location</th><th class="n">Quantity</th><th class="n">Unit cost</th><th>Remarks</th></tr></thead>
+<tfoot><tr><td colspan="6">Unit cost in EUR, without VAT. Items with quantity 0 stay on the list until the next count.</td></tr></tfoot>
+<tbody>
+<tr class="g"><th colspan="6">Fasteners</th></tr>
+<tr><td>1002</td><td>Junction box, splash proof, with four cable entries and a transparent lid</td><td>D7-4</td><td class="n">854</td><td class="n">39.65</td><td>Count again</td></tr>
+<tr><td>1008</td><td>Ear defenders</td><td>D15-4</td><td class="n">88</td><td class="n">48.06</td><td></td></tr>
+<tr><td>1011</td><td>Spirit level 60 cm with two vials</td><td>A5-5</td><td class="n">174</td><td class="n">59.59</td><td>Reorder in May</td></tr>
+<tr><td>1019</td><td>Junction box, splash proof, with four cable entries and a transparent lid</td><td>B18-5</td><td class="n">673</td><td class="n">56.25</td><td></td></tr>
+<tr><td>1020</td><td>Junction box, splash proof, with four cable entries and a transparent lid</td><td>A17-6</td><td class="n">818</td><td class="n">58.25</td><td>Count again</td></tr>
+<tr><td>1024</td><td>Primer, white, 2.5 litres</td><td>A9-2</td><td class="n">845</td><td class="n">52.44</td><td></td></tr>
+<tr><td>1030</td><td>Gloves, size 9</td><td>B2-6</td><td class="n">265</td><td class="n">32.68</td><td></td></tr>
+<tr><td>1037</td><td>Cable tie 200 mm, pack of 100</td><td>B18-2</td><td class="n">846</td><td class="n">55.07</td><td></td></tr>
+<tr><td>1045</td><td>Junction box, splash proof, with four cable entries and a transparent lid</td><td>A5-2</td><td class="n">795</td><td class="n">11.03</td><td></td></tr>
+<tr><td>1047</td><td>Bolt M8 x 40, zinc plated</td><td>D4-5</td><td class="n">569</td><td class="n">3.75</td><td></td></tr>
+<tr><td>1051</td><td>Cable tie 200 mm, pack of 100</td><td>A17-4</td><td class="n">283</td><td class="n">2.58</td><td></td></tr>
+<tr><td>1053</td><td>Cable tie 200 mm, pack of 100</td><td>B9-4</td><td class="n">453</td><td class="n">19.57</td><td></td></tr>
+<tr><td>1057</td><td>Spirit level 60 cm with two vials</td><td>C18-2</td><td class="n">715</td><td class="n">31.42</td><td>Reorder in May</td></tr>
+<tr><td>1064</td><td>Pipe bend 90°, copper 15 mm</td><td>C3-6</td><td class="n">124</td><td class="n">23.57</td><td>Count again</td></tr>
+<tr><td>1066</td><td>Masking tape 30 mm</td><td>A5-6</td><td class="n">217</td><td class="n">40.18</td><td></td></tr>
+<tr><td>1069</td><td>Claw hammer 450 g</td><td>D8-6</td><td class="n">259</td><td class="n">52.98</td><td>Count again</td></tr>
+<tr><td>1077</td><td>Wood screw 5 x 60</td><td>B6-6</td><td class="n">166</td><td class="n">59.39</td><td>Count again</td></tr>
+<tr><td>1083</td><td>Gloves, size 9</td><td>C3-6</td><td class="n">431</td><td class="n">11.78</td><td></td></tr>
+<tr><td>1089</td><td>Cable tie 200 mm, pack of 100</td><td>A13-3</td><td class="n">567</td><td class="n">27.55</td><td>Shelf moved, label still to be replaced</td></tr>
+<tr class="g"><th colspan="6">Hand tools</th></tr>
+<tr><td>1091</td><td>Primer, white, 2.5 litres</td><td>B4-1</td><td class="n">115</td><td class="n">59.11</td><td>Shelf moved, label still to be replaced</td></tr>
+<tr><td>1092</td><td>Primer, white, 2.5 litres</td><td>B14-6</td><td class="n">797</td><td class="n">10.93</td><td>Count again</td></tr>
+<tr><td>1095</td><td>Primer, white, 2.5 litres</td><td>D11-1</td><td class="n">549</td><td class="n">55.15</td><td></td></tr>
+<tr><td>1098</td><td>Claw hammer 450 g</td><td>C1-6</td><td class="n">435</td><td class="n">53.72</td><td>Shelf moved, label still to be replaced</td></tr>
+<tr><td>1100</td><td>Spirit level 60 cm with two vials</td><td>A9-1</td><td class="n">622</td><td class="n">51.38</td><td></td></tr>
+<tr><td>1106</td><td>Cable tie 200 mm, pack of 100</td><td>C5-1</td><td class="n">566</td><td class="n">25.09</td><td></td></tr>
+<tr><td>1108</td><td>Masking tape 30 mm</td><td>B7-3</td><td class="n">165</td><td class="n">15.75</td><td>Shelf moved, label still to be replaced</td></tr>
+<tr><td>1112</td><td>Bolt M8 x 40, zinc plated</td><td>B9-3</td><td class="n">296</td><td class="n">26.77</td><td>Shelf moved, label still to be replaced</td></tr>
+<tr><td>1113</td><td>Pipe bend 90°, copper 15 mm</td><td>B17-4</td><td class="n">15</td><td class="n">1.16</td><td></td></tr>
+<tr><td>1115</td><td>Wood screw 5 x 60</td><td>D16-5</td><td class="n">674</td><td class="n">49.14</td><td>Shelf moved, label still to be replaced</td></tr>
+<tr><td>1119</td><td>Bolt M8 x 40, zinc plated</td><td>B13-3</td><td class="n">235</td><td class="n">20.60</td><td>Reorder in May</td></tr>
+<tr><td>1120</td><td>Bolt M8 x 40, zinc plated</td><td>C14-2</td><td class="n">72</td><td class="n">37.55</td><td></td></tr>
+<tr><td>1127</td><td>Primer, white, 2.5 litres</td><td>C8-6</td><td class="n">891</td><td class="n">30.38</td><td></td></tr>
+<tr><td>1135</td><td>Gloves, size 9</td><td>D1-3</td><td class="n">189</td><td class="n">9.49</td><td></td></tr>
+<tr><td>1141</td><td>Junction box, splash proof, with four cable entries and a transparent lid</td><td>C7-3</td><td class="n">250</td><td class="n">2.12</td><td></td></tr>
+<tr><td>1147</td><td>Pipe bend 90°, copper 15 mm</td><td>C17-6</td><td class="n">390</td><td class="n">5.08</td><td></td></tr>
+<tr><td>1148</td><td>Seal set for mixer taps; fits the older series as well, see the note in the supplier’s catalogue</td><td>A5-4</td><td class="n">93</td><td class="n">15.89</td><td></td></tr>
+<tr class="g"><th colspan="6">Electrical</th></tr>
+<tr><td>1149</td><td>Cable tie 200 mm, pack of 100</td><td>B3-5</td><td class="n">306</td><td class="n">18.29</td><td>Reorder in May</td></tr>
+<tr><td>1156</td><td>Ear defenders</td><td>D5-3</td><td class="n">782</td><td class="n">19.60</td><td>Reorder in May</td></tr>
+<tr><td>1157</td><td>Cable tie 200 mm, pack of 100</td><td>D17-2</td><td class="n">844</td><td class="n">50.13</td><td></td></tr>
+<tr><td>1161</td><td>Wood screw 5 x 60</td><td>B12-1</td><td class="n">87</td><td class="n">1.92</td><td></td></tr>
+<tr><td>1162</td><td>Bolt M8 x 40, zinc plated</td><td>B16-3</td><td class="n">642</td><td class="n">1.18</td><td></td></tr>
+<tr><td>1164</td><td>Ear defenders</td><td>A17-1</td><td class="n">766</td><td class="n">55.95</td><td></td></tr>
+<tr><td>1169</td><td>Pipe bend 90°, copper 15 mm</td><td>C8-6</td><td class="n">828</td><td class="n">4.51</td><td></td></tr>
+<tr><td>1177</td><td>Primer, white, 2.5 litres</td><td>A16-6</td><td class="n">505</td><td class="n">50.74</td><td></td></tr>
+<tr><td>1181</td><td>Ear defenders</td><td>C9-6</td><td class="n">79</td><td class="n">36.00</td><td>Shelf moved, label still to be replaced</td></tr>
+<tr><td>1184</td><td>Claw hammer 450 g</td><td>D9-6</td><td class="n">12</td><td class="n">28.97</td><td></td></tr>
+<tr><td>1192</td><td>Spirit level 60 cm with two vials</td><td>C15-4</td><td class="n">297</td><td class="n">42.55</td><td></td></tr>
+<tr><td>1196</td><td>Spirit level 60 cm with two vials</td><td>D1-3</td><td class="n">319</td><td class="n">58.69</td><td></td></tr>
+<tr><td>1204</td><td>Claw hammer 450 g</td><td>B3-5</td><td class="n">275</td><td class="n">23.24</td><td>Reorder in May</td></tr>
+<tr><td>1209</td><td>Gloves, size 9</td><td>C4-6</td><td class="n">368</td><td class="n">8.00</td><td></td></tr>
+<tr><td>1217</td><td>Spirit level 60 cm with two vials</td><td>A6-1</td><td class="n">897</td><td class="n">29.19</td><td></td></tr>
+<tr><td>1224</td><td>Gloves, size 9</td><td>D12-4</td><td class="n">309</td><td class="n">43.64</td><td></td></tr>
+<tr class="g"><th colspan="6">Plumbing</th></tr>
+<tr><td>1230</td><td>Pipe bend 90°, copper 15 mm</td><td>C13-1</td><td class="n">1</td><td class="n">19.51</td><td></td></tr>
+<tr><td>1235</td><td>Claw hammer 450 g</td><td>D13-5</td><td class="n">259</td><td class="n">22.36</td><td></td></tr>
+<tr><td>1242</td><td>Bolt M8 x 40, zinc plated</td><td>A9-1</td><td class="n">773</td><td class="n">16.55</td><td>Shelf moved, label still to be replaced</td></tr>
+<tr><td>1245</td><td>Pipe bend 90°, copper 15 mm</td><td>D17-3</td><td class="n">255</td><td class="n">58.26</td><td></td></tr>
+<tr><td>1252</td><td>Pipe bend 90°, copper 15 mm</td><td>D18-5</td><td class="n">29</td><td class="n">48.73</td><td></td></tr>
+<tr><td>1253</td><td>Bolt M8 x 40, zinc plated</td><td>B10-4</td><td class="n">749</td><td class="n">24.68</td><td>Reorder in May</td></tr>
+<tr><td>1256</td><td>Ear defenders</td><td>C10-3</td><td class="n">483</td><td class="n">24.92</td><td>Shelf moved, label still to be replaced</td></tr>
+<tr><td>1263</td><td>Wood screw 5 x 60</td><td>D18-6</td><td class="n">671</td><td class="n">14.36</td><td></td></tr>
+<tr><td>1266</td><td>Cable tie 200 mm, pack of 100</td><td>B17-4</td><td class="n">658</td><td class="n">9.74</td><td></td></tr>
+<tr><td>1274</td><td>Cable tie 200 mm, pack of 100</td><td>D14-2</td><td class="n">340</td><td class="n">59.79</td><td></td></tr>
+<tr><td>1278</td><td>Gloves, size 9</td><td>A11-2</td><td class="n">92</td><td class="n">10.52</td><td>Shelf moved, label still to be replaced</td></tr>
+<tr><td>1282</td><td>Ear defenders</td><td>D13-4</td><td class="n">20</td><td class="n">44.99</td><td></td></tr>
+<tr><td>1289</td><td>Seal set for mixer taps; fits the older series as well, see the note in the supplier’s catalogue</td><td>A16-3</td><td class="n">276</td><td class="n">20.33</td><td></td></tr>
+<tr><td>1292</td><td>Pipe bend 90°, copper 15 mm</td><td>B3-3</td><td class="n">703</td><td class="n">30.23</td><td>Count again</td></tr>
+<tr><td>1299</td><td>Bolt M8 x 40, zinc plated</td><td>C1-2</td><td class="n">661</td><td class="n">26.78</td><td>Count again</td></tr>
+<tr><td>1307</td><td>Spirit level 60 cm with two vials</td><td>A13-5</td><td class="n">601</td><td class="n">29.41</td><td></td></tr>
+<tr><td>1311</td><td>Masking tape 30 mm</td><td>B5-5</td><td class="n">801</td><td class="n">6.59</td><td></td></tr>
+<tr><td>1319</td><td>Pipe bend 90°, copper 15 mm</td><td>A1-2</td><td class="n">87</td><td class="n">33.11</td><td></td></tr>
+<tr><td>1324</td><td>Claw hammer 450 g</td><td>D4-1</td><td class="n">131</td><td class="n">37.61</td><td>Shelf moved, label still to be replaced</td></tr>
+<tr class="g"><th colspan="6">Paint and finishing</th></tr>
+<tr><td>1328</td><td>Primer, white, 2.5 litres</td><td>A1-5</td><td class="n">397</td><td class="n">15.69</td><td></td></tr>
+<tr><td>1333</td><td>Pipe bend 90°, copper 15 mm</td><td>B16-5</td><td class="n">323</td><td class="n">38.69</td><td></td></tr>
+<tr><td>1334</td><td>Pipe bend 90°, copper 15 mm</td><td>C2-1</td><td class="n">421</td><td class="n">42.29</td><td></td></tr>
+<tr><td>1341</td><td>Spirit level 60 cm with two vials</td><td>D12-2</td><td class="n">83</td><td class="n">15.47</td><td></td></tr>
+<tr><td>1347</td><td>Primer, white, 2.5 litres</td><td>D7-1</td><td class="n">735</td><td class="n">25.26</td><td></td></tr>
+<tr><td>1351</td><td>Spirit level 60 cm with two vials</td><td>C7-2</td><td class="n">507</td><td class="n">58.19</td><td></td></tr>
+<tr><td>1356</td><td>Junction box, splash proof, with four cable entries and a transparent lid</td><td>A16-5</td><td class="n">778</td><td class="n">53.37</td><td></td></tr>
+<tr><td>1364</td><td>Bolt M8 x 40, zinc plated</td><td>A5-4</td><td class="n">427</td><td class="n">54.63</td><td></td></tr>
+<tr><td>1365</td><td>Wood screw 5 x 60</td><td>A2-2</td><td class="n">610</td><td class="n">8.56</td><td></td></tr>
+<tr><td>1371</td><td>Pipe bend 90°, copper 15 mm</td><td>A6-3</td><td class="n">750</td><td class="n">6.84</td><td>Reorder in May</td></tr>
+<tr><td>1379</td><td>Spirit level 60 cm with two vials</td><td>D12-3</td><td class="n">32</td><td class="n">18.74</td><td>Reorder in May</td></tr>
+<tr><td>1381</td><td>Claw hammer 450 g</td><td>A12-4</td><td class="n">2</td><td class="n">4.74</td><td></td></tr>
+<tr><td>1388</td><td>Bolt M8 x 40, zinc plated</td><td>C14-1</td><td class="n">365</td><td class="n">46.14</td><td></td></tr>
+<tr><td>1392</td><td>Gloves, size 9</td><td>D7-3</td><td class="n">381</td><td class="n">32.51</td><td></td></tr>
+<tr><td>1393</td><td>Bolt M8 x 40, zinc plated</td><td>D2-4</td><td class="n">646</td><td class="n">24.68</td><td></td></tr>
+<tr><td>1395</td><td>Claw hammer 450 g</td><td>C7-6</td><td class="n">822</td><td class="n">55.21</td><td></td></tr>
+<tr><td>1401</td><td>Ear defenders</td><td>A9-6</td><td class="n">278</td><td class="n">20.13</td><td></td></tr>
+<tr class="g"><th colspan="6">Safety</th></tr>
+<tr><td>1406</td><td>Claw hammer 450 g</td><td>A1-2</td><td class="n">3</td><td class="n">43.31</td><td></td></tr>
+<tr><td>1414</td><td>Junction box, splash proof, with four cable entries and a transparent lid</td><td>C14-4</td><td class="n">794</td><td class="n">23.22</td><td></td></tr>
+<tr><td>1417</td><td>Pipe bend 90°, copper 15 mm</td><td>C5-5</td><td class="n">8</td><td class="n">48.16</td><td></td></tr>
+<tr><td>1423</td><td>Wood screw 5 x 60</td><td>A17-2</td><td class="n">471</td><td class="n">21.74</td><td>Reorder in May</td></tr>
+<tr><td>1427</td><td>Cable tie 200 mm, pack of 100</td><td>A16-5</td><td class="n">417</td><td class="n">3.93</td><td></td></tr>
+<tr><td>1430</td><td>Claw hammer 450 g</td><td>A9-5</td><td class="n">436</td><td class="n">53.01</td><td></td></tr>
+<tr><td>1432</td><td>Junction box, splash proof, with four cable entries and a transparent lid</td><td>D6-2</td><td class="n">431</td><td class="n">29.93</td><td>Count again</td></tr>
+<tr><td>1440</td><td>Claw hammer 450 g</td><td>B18-6</td><td class="n">635</td><td class="n">53.48</td><td>Shelf moved, label still to be replaced</td></tr>
+<tr><td>1445</td><td>Primer, white, 2.5 litres</td><td>C9-6</td><td class="n">286</td><td class="n">34.03</td><td></td></tr>
+<tr><td>1453</td><td>Seal set for mixer taps; fits the older series as well, see the note in the supplier’s catalogue</td><td>B5-3</td><td class="n">253</td><td class="n">11.18</td><td></td></tr>
+<tr><td>1459</td><td>Pipe bend 90°, copper 15 mm</td><td>B17-5</td><td class="n">66</td><td class="n">23.79</td><td></td></tr>
+<tr><td>1467</td><td>Gloves, size 9</td><td>D8-4</td><td class="n">37</td><td class="n">6.18</td><td></td></tr>
+<tr><td>1472</td><td>Claw hammer 450 g</td><td>B19-2</td><td class="n">238</td><td class="n">7.20</td><td></td></tr>
+<tr><td>1475</td><td>Seal set for mixer taps; fits the older series as well, see the note in the supplier’s catalogue</td><td>A4-6</td><td class="n">459</td><td class="n">36.20</td><td></td></tr>
+<tr><td>1479</td><td>Primer, white, 2.5 litres</td><td>B2-2</td><td class="n">38</td><td class="n">22.15</td><td></td></tr>
+</tbody>
+</table>
+</body>
+</html>

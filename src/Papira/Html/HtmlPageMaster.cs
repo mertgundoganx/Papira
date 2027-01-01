@@ -264,7 +264,7 @@ internal sealed partial class HtmlComposer
                     if (property == "size")
                         sizes.Add(value);
                     else
-                        declarations[property] = value;
+                        StyleSheet.Write(declarations, property, value);
                 }
 
                 foreach (var (box, own) in rule.MarginBoxes)
@@ -273,7 +273,7 @@ internal sealed partial class HtmlComposer
                         boxes[box] = into = new Dictionary<string, string>(StringComparer.Ordinal);
 
                     foreach (var (property, value) in own)
-                        into[property] = value;
+                        StyleSheet.Write(into, property, value);
                 }
             }
 

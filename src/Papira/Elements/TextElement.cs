@@ -40,7 +40,7 @@ internal sealed class ResolvedTextStyle
         // font of the span decides, even for the letters a fallback font draws, so that they line up.
         if (style.Position is ScriptPosition.Subscript or ScriptPosition.Superscript)
         {
-            var primary = FontManager.Resolve(style.Family, style.Weight ?? FontWeight.Normal, style.IsItalic ?? false).Font;
+            var primary = FontManager.Resolve(style).Font;
             var superscript = style.Position == ScriptPosition.Superscript;
             var designed = (superscript ? primary.SuperscriptSize : primary.SubscriptSize) / (float)primary.UnitsPerEm;
             var offset = (superscript ? primary.SuperscriptOffset : primary.SubscriptOffset) / (float)primary.UnitsPerEm;
